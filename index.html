@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spellingabout</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IM+Fell+English+SC&family=IM+Fell+English:ital@0;1&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- ink filter used by the SVG glyphs -->
+  <svg width="0" height="0" style="position:absolute">
+    <filter id="rough"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3" result="n" /><feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" /></filter>
+  </svg>
+
+  <div id="hud" class="hidden">
+    <div id="crosshair"></div>
+    <div id="mode"></div>
+    <div id="stats"></div>
+    <div id="hint">Segure <b>G</b> para abrir o grimório · desenhe com o <b>mouse</b> · <b>Esc</b> menu</div>
+    <div id="hotbar"></div>
+    <div id="toast"><div class="t-name"></div><div class="t-sub"></div></div>
+    <div id="clock" class="hidden">
+      <svg viewBox="-100 -100 200 200"><circle r="92" class="c1" /><circle r="80" class="c2" /><g id="ticks"></g><line id="hand-m" x1="0" y1="0" x2="0" y2="-70" /><line id="hand-h" x1="0" y1="0" x2="35" y2="10" /></svg>
+    </div>
+  </div>
+
+  <div id="wheel" class="hidden">
+    <div id="wheel-items"></div>
+    <div id="shapes"></div>
+    <div id="wheel-tip">Desenhe com o botão esquerdo · ou escolha um gesto e solte <b>G</b></div>
+  </div>
+  <div id="nib" class="hidden"></div>
+
+  <div id="title">
+    <div class="paper">
+      <h1>Spellingabout</h1>
+      <p class="sub">um sandbox de feitiços desenhados à tinta</p>
+      <div id="loading">preparando a tinta…</div>
+      <button id="play" class="hidden">Clique para começar</button>
+      <div class="controls">
+        <div><b>WASD</b> andar · <b>Shift</b> correr · <b>Espaço</b> pular</div>
+        <div><b>F</b> ou <b>Espaço</b>×2 voar · <b>Espaço/C</b> subir/descer</div>
+        <div><b>G</b> (segure) grimório: desenhe formas ou escolha gestos</div>
+        <div><b>Clique</b> relança o feitiço selecionado · <b>1–0</b> escolher · <b>R</b> rebobinar</div>
+        <div><b>N</b> novo mundo · <b>Esc</b> menu (skins, mundo, ajustes)</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="menu" class="hidden">
+    <div class="paper wide">
+      <nav id="tabs">
+        <button data-tab="play" class="on">Jogo</button>
+        <button data-tab="world">Mundo</button>
+        <button data-tab="skins">Skins</button>
+        <button data-tab="book">Grimório</button>
+        <button data-tab="settings">Ajustes</button>
+        <button data-tab="credits">Créditos</button>
+      </nav>
+      <section data-panel="play" class="on">
+        <h2>Pausado</h2>
+        <button id="resume" class="big">Continuar</button>
+        <p class="note">Dica: o corte espacial (uma linha reta) fatia tudo no plano que você traçou — tente cortar a catedral na diagonal e depois rebobinar (R).</p>
+      </section>
+      <section data-panel="world">
+        <h2>Mundo</h2>
+        <div class="row"><label>Semente</label><input id="seed" type="text" spellcheck="false" /><button id="reseed">Gerar</button></div>
+        <div class="row"><label>Tamanho</label>
+          <select id="size"><option value="small">Vila</option><option value="medium" selected>Cidade</option><option value="large">Metrópole</option></select>
+        </div>
+        <div class="row">
+          <button id="newworld" class="big">Novo mundo aleatório</button>
+          <button id="resetworld" class="big">Recomeçar este mundo</button>
+        </div>
+        <p class="note" id="worldinfo"></p>
+      </section>
+      <section data-panel="skins">
+        <h2>Skins</h2>
+        <h3>Mapa</h3><div class="cards" id="skins-map"></div>
+        <h3>Mão</h3><div class="cards" id="skins-hand"></div>
+        <h3>Feitiços</h3><div class="cards" id="skins-spell"></div>
+      </section>
+      <section data-panel="book">
+        <h2>Grimório</h2>
+        <div id="book"></div>
+      </section>
+      <section data-panel="settings">
+        <h2>Ajustes</h2>
+        <div class="row"><label>Sensibilidade do olhar</label><input id="sens" type="range" min="0.2" max="3" step="0.05" /></div>
+        <div class="row"><label>Sensibilidade do pincel</label><input id="dsens" type="range" min="0.3" max="3" step="0.05" /></div>
+        <div class="row"><label>Volume</label><input id="vol" type="range" min="0" max="1" step="0.01" /></div>
+        <div class="row"><label>Campo de visão</label><input id="fov" type="range" min="60" max="100" step="1" /></div>
+        <div class="row"><label>Qualidade (resolução)</label><input id="quality" type="range" min="0.5" max="2" step="0.05" /></div>
+        <div class="row"><label>Sombras</label><input id="shadows" type="checkbox" /></div>
+        <div class="row"><label>Inverter Y</label><input id="invert" type="checkbox" /></div>
+        <div class="row"><label>Câmera lenta no grimório</label><input id="slowmo" type="checkbox" /></div>
+      </section>
+      <section data-panel="credits">
+        <h2>Créditos</h2>
+        <p class="note">Código, cidade, mão e efeitos: procedurais. Sons: gravações reais em domínio público (CC0) do freesound.org, mixadas em camadas para este jogo — veja <code>public/sfx/CREDITS.md</code>.</p>
+        <div id="credits-list"></div>
+      </section>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
