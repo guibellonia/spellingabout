@@ -72,7 +72,8 @@ export class Grimoire {
 
   updateHandTarget() {
     const cam = this.g.camera;
-    const ndcX = (this.cursor.x / this.W) * 2 - 1, ndcY = -(this.cursor.y / this.H) * 2 + 1;
+    const src = this.g.screenToSource(this.cursor.x, this.cursor.y);
+    const ndcX = src.x, ndcY = src.y;
     const th = Math.tan((cam.fov * Math.PI) / 360);
     this.camPt.set(ndcX * th * cam.aspect * DEPTH, ndcY * th * DEPTH, -DEPTH);
     this.g.hand.drawTarget = this.camPt;
@@ -124,7 +125,7 @@ export class Grimoire {
     g.audio.play('recognize', { bus: 'ui', volume: 0.7 });
     g.ui.toast(SPELLS[spellId].name, pal.main);
     // build cast context from the stroke
-    const toNDC = (p) => new THREE.Vector2((p.px / this.W) * 2 - 1, -(p.py / this.H) * 2 + 1);
+    const toNDC = (p) => g.screenToSource(p.px, p.py);
     const a = this.points[0], b = this.points[this.points.length - 1];
     let cx = 0, cy = 0;
     for (const p of this.points) { cx += p.px; cy += p.py; }
@@ -137,6 +138,7 @@ export class Grimoire {
     // directional spells fire where the glyph was drawn; the rest at the crosshair
     if (['fireball', 'ice', 'lightning', 'meteor', 'blink', 'repulse'].includes(spellId)) ctx.dir = g.spells.rayFromNDC(ndcC);
     if (g.spells.cast(spellId, ctx)) g.setSelected(spellId);
+    if (spellId === 'cut') g.aim.setAngleFromNDC(ctx.ndcA, ctx.ndcB);
   }
 
   castGesture(i) {
@@ -181,6 +183,5 @@ export class Grimoire {
       s.r.mat.uniforms.uAlpha.value = 1 - k * k;
       return true;
     });
-    g.hand.setMode(this.active ? (this.drawing ? 'draw' : 'draw') : 'idle');
   }
 }

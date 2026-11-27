@@ -3,7 +3,7 @@
 // facade textures line up with its walls.
 import { RNG, Noise2D, clamp, smoothstep } from './rng.js';
 import {
-  MAT, box, gable, pyramid, cylinder, cone, voussoir, hullFromPoints, orientFaces, allPoints,
+  MAT, box, gable, pyramid, cylinder, cone, voussoir, hullFromPoints, orientFaces, allPoints, deformFaces,
 } from './convex.js';
 
 export const SIZES = { small: 78, medium: 112, large: 148 };
@@ -53,7 +53,7 @@ class Grid {
 }
 
 function swapXZ(faces) {
-  for (const f of faces) f.v = f.v.map((p) => [p[2], p[1], p[0]]);
+  for (const f of faces) { f.v = f.v.map((p) => [p[2], p[1], p[0]]); f.t = (f.t || f.v).map((p) => [p[2], p[1], p[0]]); }
   const pts = allPoints(faces);
   const c = pts.reduce((a, p) => [a[0] + p[0], a[1] + p[1], a[2] + p[2]], [0, 0, 0]).map((x) => x / pts.length);
   return orientFaces(faces, c);
@@ -378,47 +378,94 @@ function pickStyle(rng, centrality) {
   };
 }
 
+// affine "bend" helpers: shear grows with height, a small twist per storey; faces stay planar
+const shearRot = (sx, sz, y0, ox, oz, rot, cx, cz) => (p) => {
+  let x = p[0] + ox + sx * (p[1] - y0), z = p[2] + oz + sz * (p[1] - y0);
+  if (rot) {
+    const c = Math.cos(rot), sn = Math.sin(rot), dx = x - cx, dz = z - cz;
+    x = cx + dx * c + dz * sn; z = cz - dx * sn + dz * c;
+  }
+  return [x, p[1], z];
+};
+
 function house(rng, W, D, st) {
   const parts = [];
   const fl = Math.max(1, st.floors);
+  const crooked = rng.chance(0.3) ? 1.9 : 1;
+  const lean = { x: rng.range(-0.012, 0.012), z: rng.range(-0.045, 0.06) * crooked };
+  const bend = rng.range(0.25, 0.6);
+  let ox = 0, oz = 0, rot = 0;
+  const step = (f) => {
+    rot += rng.range(-0.022, 0.022) * crooked;
+    const k = 1 + f * bend;
+    return { sx: lean.x * k, sz: lean.z * k };
+  };
   for (let f = 0; f < fl; f++) {
     const j = st.jetty * f;
     const side = f === 0 ? MAT.BASE : st.stone ? MAT.STONE : MAT.PLASTER;
-    parts.push(box(0, f * FLOOR, -j, W, (f + 1) * FLOOR, D + j, { side, top: MAT.WOOD, bottom: MAT.WOOD }));
+    const part = box(0, f * FLOOR, -j, W, (f + 1) * FLOOR, D + j, { side, top: MAT.WOOD, bottom: MAT.WOOD });
+    const { sx, sz } = step(f);
+    deformFaces(part, shearRot(sx, sz, f * FLOOR, ox, oz, rot, W / 2 + ox, D / 2 + oz));
+    parts.push(part);
+    ox += sx * FLOOR; oz += sz * FLOOR;
   }
   const top = fl * FLOOR, jt = st.jetty * (fl - 1);
   const z0 = -jt, z1 = D + jt;
+  let roof;
   if (st.roof === 'pyramid') {
-    parts.push(pyramid(0, z0, W, z1, top, st.lowRoof ? 3 : rng.range(5, 8), MAT.ROOF));
+    roof = pyramid(0, z0, W, z1, top, st.lowRoof ? 3 : rng.range(5, 8.5), MAT.ROOF, rng.range(-0.5, 0.5), rng.range(-0.5, 0.5));
   } else if (st.roof === 'hip') {
-    parts.push(pyramid(0, z0, W, z1, top, st.lowRoof ? 2.5 : rng.range(3, 4.5), MAT.ROOF));
+    roof = pyramid(0, z0, W, z1, top, st.lowRoof ? 2.5 : rng.range(3, 4.8), MAT.ROOF, rng.range(-0.4, 0.4), rng.range(-0.6, 0.6));
   } else {
-    const pitch = st.lowRoof ? 0.8 : rng.range(1.1, 1.7);
+    const pitch = st.lowRoof ? 0.8 : rng.range(1.1, 1.8);
     const gMat = st.stone ? MAT.STONE : MAT.PLASTER;
+    const skew = rng.range(-0.35, 0.35), tilt = rng.range(-0.35, 0.35) * crooked;
     if (st.ridgeAlongZ === false) {
       // ridge parallel to the street: build along Z in swapped space then swap back
-      const g = gable(z0 - 0.35, 0, z1 + 0.35, W, top, ((z1 - z0) / 2 + 0.35) * pitch * 0.75, MAT.ROOF, gMat);
-      parts.push(swapXZ(g));
+      roof = swapXZ(gable(z0 - 0.35, 0, z1 + 0.35, W, top, ((z1 - z0) / 2 + 0.35) * pitch * 0.75, MAT.ROOF, gMat, skew, tilt));
     } else {
-      parts.push(gable(0, z0 - 0.35, W, z1 + 0.35, top, (W / 2) * pitch, MAT.ROOF, gMat));
+      roof = gable(0, z0 - 0.35, W, z1 + 0.35, top, (W / 2) * pitch, MAT.ROOF, gMat, skew, tilt);
     }
   }
+  const { sx, sz } = step(fl);
+  deformFaces(roof, shearRot(sx, sz, top, ox, oz, rot, W / 2 + ox, D / 2 + oz));
+  parts.push(roof);
   return parts;
 }
 
+// a tower that leans and bends a little more with every level, tapering as it rises
 function roundTower(rng, r, h) {
   const parts = [];
   const seg = 14;
   const levels = Math.max(2, Math.round(h / 6.5));
   const lh = h / levels;
-  for (let i = 0; i < levels; i++) parts.push(cylinder(0, 0, r, r, i * lh, (i + 1) * lh, seg, i === 0 ? MAT.WALL : MAT.STONE, MAT.WOOD));
-  parts.push(cylinder(0, 0, r + 0.55, r + 0.55, h, h + 1.6, seg, MAT.WALL, MAT.WOOD));
-  if (rng.chance(0.7)) parts.push(cone(0, 0, r + 1.0, h + 1.6, rng.range(6, 10), seg, MAT.ROOF, MAT.WOOD));
-  else {
+  const a0 = rng.range(0, Math.PI * 2), lean = rng.range(0.0, 0.035), bendA = rng.range(0.004, 0.018);
+  const dir = [Math.cos(a0), Math.sin(a0)];
+  let ox = 0, oz = 0;
+  const taper = rng.range(0.0, 0.035);
+  const rad = (i) => r * (1 - taper * i);
+  const put = (part, i, y0) => {
+    const sl = lean + bendA * i;
+    deformFaces(part, shearRot(dir[0] * sl, dir[1] * sl, y0, ox, oz, 0, 0, 0));
+    parts.push(part);
+    return sl;
+  };
+  for (let i = 0; i < levels; i++) {
+    const sl = put(cylinder(0, 0, rad(i), rad(i + 1), i * lh, (i + 1) * lh, seg, i === 0 ? MAT.WALL : MAT.STONE, MAT.WOOD), i, i * lh);
+    ox += dir[0] * sl * lh; oz += dir[1] * sl * lh;
+  }
+  const rt = rad(levels);
+  const sl = put(cylinder(0, 0, rt + 0.55, rt + 0.65, h, h + 1.6, seg, MAT.WALL, MAT.WOOD), levels, h);
+  ox += dir[0] * sl * 1.6; oz += dir[1] * sl * 1.6;
+  if (rng.chance(0.7)) {
+    const crook = rng.range(0.3, 1.6);
+    put(cone(0, 0, rt + 1.1, h + 1.6, rng.range(6, 11), seg, MAT.ROOF, MAT.WOOD, 0, dir[0] * crook + rng.range(-0.4, 0.4), dir[1] * crook + rng.range(-0.4, 0.4)), levels + 1, h + 1.6);
+  } else {
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2;
-      const cx = Math.cos(a) * (r + 0.1), cz = Math.sin(a) * (r + 0.1);
-      parts.push(box(cx - 0.45, h + 1.6, cz - 0.45, cx + 0.45, h + 2.7, cz + 0.45, MAT.WALL));
+      const cx = Math.cos(a) * (rt + 0.15), cz = Math.sin(a) * (rt + 0.15);
+      const mh = rng.range(0.9, 1.4);
+      put(box(cx - 0.45, h + 1.6, cz - 0.45, cx + 0.45, h + 1.6 + mh, cz + 0.45, MAT.WALL), levels + 1, h + 1.6);
     }
   }
   return parts;
@@ -426,16 +473,21 @@ function roundTower(rng, r, h) {
 
 function wallSegment(rng, s0, s1, outSign) {
   const parts = [];
-  const H = 8.5, T = 1.25;
+  const H = rng.range(7.6, 9.6), T = 1.25;
   const L = s1 - s0;
+  const lean = outSign * rng.range(0.0, 0.05);
   const n = Math.max(1, Math.ceil(L / 11));
+  const sh = (part) => { deformFaces(part, shearRot(0, lean, 0, 0, 0, 0, 0, 0)); parts.push(part); };
   for (let i = 0; i < n; i++) {
     const a = s0 + (L * i) / n + (i ? 0.02 : 0), b = s0 + (L * (i + 1)) / n;
-    parts.push(box(a, 0, -T, b, H * 0.55, T, MAT.WALL));
-    parts.push(box(a, H * 0.55, -T, b, H, T, MAT.WALL));
+    sh(box(a, 0, -T, b, H * 0.55, T, MAT.WALL));
+    sh(box(a, H * 0.55, -T, b, H, T, MAT.WALL));
   }
   const z0 = outSign > 0 ? T - 0.65 : -T, z1 = outSign > 0 ? T : -T + 0.65;
-  for (let x = s0 + 0.6; x < s1 - 1.0; x += 2.1) parts.push(box(x, H, z0, x + 1.0, H + 1.3, z1, MAT.WALL));
+  for (let x = s0 + 0.6; x < s1 - 1.0; x += rng.range(1.9, 2.4)) {
+    if (rng.chance(0.08)) continue; // a broken merlon
+    sh(box(x, H, z0, x + rng.range(0.8, 1.15), H + rng.range(1.0, 1.5), z1, MAT.WALL));
+  }
   return parts;
 }
 
@@ -492,9 +544,11 @@ function cathedral(rng) {
   // twin towers
   for (const s of [-1, 1]) {
     const x0 = s > 0 ? 3.02 : -10, x1 = s > 0 ? 10 : -3.02;
-    P.push(box(x0, 0, 0, x1, 9, 7, C), box(x0, 9, 0, x1, 18, 7, C), box(x0, 18, 0, x1, 26, 7, C));
-    P.push(box(x0 - 0.4, 26, -0.4, x1 + 0.4, 27.2, 7.4, MAT.WALL));
-    P.push(pyramid(x0, 0, x1, 7, 27.2, 15 + rng.range(0, 4), MAT.ROOF));
+    const lean = s * rng.range(0.004, 0.016);
+    const T = [box(x0, 0, 0, x1, 9, 7, C), box(x0, 9, 0, x1, 18, 7, C), box(x0, 18, 0, x1, 26, 7, C),
+      box(x0 - 0.4, 26, -0.4, x1 + 0.4, 27.2, 7.4, MAT.WALL),
+      pyramid(x0, 0, x1, 7, 27.2, 15 + rng.range(0, 5), MAT.ROOF, s * rng.range(0.3, 1.4), rng.range(-0.6, 0.6))];
+    for (const part of T) { deformFaces(part, (p) => [p[0] + lean * p[1] * (1 + p[1] / 40), p[1], p[2]]); P.push(part); }
   }
   // nave: 5 bays x 2 levels
   const z0 = 7.02, bay = 6;

@@ -9,6 +9,7 @@ import { Audio } from './audio.js';
 import { Player } from './player.js';
 import { Spells, HOTBAR, SPELLS } from './spells.js';
 import { Grimoire } from './grimoire.js';
+import { Aim } from './aim.js';
 import { UI } from './ui.js';
 import { MAP_SKINS, HAND_SKINS, SPELL_SKINS } from './skins.js';
 import { MAT } from './convex.js';
@@ -16,7 +17,7 @@ import { hashString, damp } from './rng.js';
 
 const DEFAULTS = {
   sens: 1, drawSens: 1.1, volume: 0.8, fov: 75, quality: Math.min(1.25, window.devicePixelRatio || 1),
-  shadows: true, invertY: false, slowmo: true, mapSkin: 'ink', handSkin: 'scribe', spellSkin: 'classic', size: 'medium',
+  shadows: true, invertY: false, slowmo: true, barrel: 0.14, scribble: true, mapSkin: 'ink', handSkin: 'scribe', spellSkin: 'classic', size: 'medium',
 };
 const WORDS = ['corvo', 'nanquim', 'pena', 'torre', 'abismo', 'grimorio', 'cinza', 'vitral', 'gargula', 'runa', 'eclipse', 'mare', 'brasa', 'nevoa', 'ferro', 'sino'];
 const SUN_DIR = new THREE.Vector3(0.45, 0.78, 0.32).normalize();
@@ -58,12 +59,16 @@ class Game {
     this.vfx = new VFX(this.scene);
     this.post = new Post(this.renderer);
     this.audio = new Audio('./sfx/');
-    this.hand = new Hand(this.camera, this.inkMat);
+    this.handMat = makeInkMaterial({ hand: true });
+    this.hand = new Hand(this.camera, this.handMat);
     this.player = new Player(this.camera);
     this.spells = new Spells(this);
     this.grimoire = new Grimoire(this);
     this.fx = this.makeFx();
     this.ui = new UI(this);
+    this.aim = new Aim(this);
+    this.post.u.uBarrel.value = this.settings.barrel;
+    this.post.u.uScribble.value = this.settings.scribble ? 1 : 0;
 
     this.keys = {};
     this.selected = 'cut';
@@ -182,6 +187,14 @@ class Game {
     this.inkMat.needsUpdate = true;
   }
 
+  // screen pixel -> NDC of the undistorted render (the post pass bends the picture)
+  screenToSource(x, y) {
+    const W = innerWidth, H = innerHeight, a = W / H, k = this.post.u.uBarrel.value;
+    const dx = (x / W - 0.5) * a, dy = (0.5 - y / H);
+    const g = (1 + k * (dx * dx + dy * dy)) / (1 + k * (a * a + 1) * 0.25);
+    return new THREE.Vector2((dx * g / a) * 2, dy * g * 2);
+  }
+
   setSelected(id) { this.selected = id; this.ui.setActiveSpell(id); }
 
   // ------------------------------------------------------------ screen fx
@@ -253,7 +266,7 @@ class Game {
       if (wasDown) return;
       if (['Space', 'Tab'].includes(e.code)) e.preventDefault();
       switch (e.code) {
-        case 'KeyG': this.grimoire.open(); break;
+        case 'KeyG': this.aim.cancel(); this.grimoire.open(); break;
         case 'KeyF': this.toggleFly(); break;
         case 'Space': {
           const now = performance.now();
@@ -267,7 +280,7 @@ class Game {
         default:
           if (e.code.startsWith('Digit')) {
             const i = (parseInt(e.code.slice(5), 10) + 9) % 10;
-            if (HOTBAR[i]) { this.setSelected(HOTBAR[i]); this.audio.play('page', { bus: 'ui', volume: 0.35 }); }
+            if (HOTBAR[i]) { this.setSelected(HOTBAR[i]); this.audio.play('page', { bus: 'ui', volume: 0.35 }); if (this.aim.active) { this.aim.spell = HOTBAR[i]; this.aim.refresh = 0; } }
           }
       }
     });
@@ -281,24 +294,25 @@ class Game {
       if (this.grimoire.active) {
         this.grimoire.move(e.movementX, e.movementY, this.locked ? null : { x: e.clientX, y: e.clientY });
       } else if (this.locked || this.dragLook) {
-        this.player.look(e.movementX, e.movementY, 0.0022 * this.settings.sens, this.settings.invertY);
+        this.player.look(e.movementX, e.movementY, 0.0022 * this.settings.sens * (1 - 0.45 * this.aim.slow), this.settings.invertY);
       }
     });
     addEventListener('mousedown', (e) => {
       if (this.state !== 'play') return;
-      if (e.button === 2 && !this.locked) { this.dragLook = true; return; }
+      if (e.button === 2) { if (this.aim.active) { this.aim.cancel(); return; } if (!this.locked) this.dragLook = true; return; }
       if (e.button !== 0) return;
       if (this.grimoire.active) { this.grimoire.mouseDown(); return; }
       if (!this.locked && e.target !== canvas) return;
-      this.quickCast();
+      this.aim.start();
     });
     addEventListener('mouseup', (e) => {
       if (e.button === 2) this.dragLook = false;
-      if (e.button === 0) this.grimoire.mouseUp();
+      if (e.button === 0) { this.grimoire.mouseUp(); this.aim.release(); }
     });
     addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('wheel', (e) => {
       if (this.state !== 'play') return;
+      if (this.aim.wheel(e.deltaY)) return;
       const i = HOTBAR.indexOf(this.selected);
       this.setSelected(HOTBAR[(i + (e.deltaY > 0 ? 1 : -1) + HOTBAR.length) % HOTBAR.length]);
     }, { passive: true });
@@ -383,7 +397,10 @@ class Game {
     const fx = this.fx;
     this.hand.setVisible(true);
     // time scale: grimoire slow motion, hitstop freeze
-    const target = this.grimoire.active && this.settings.slowmo ? 0.18 : 1;
+    this.aim.update(dt, this.keys);
+    let target = this.grimoire.active && this.settings.slowmo ? 0.18 : 1;
+    target = Math.min(target, 1 - 0.88 * this.aim.slow);
+    this.hand.setMode(this.grimoire.active ? 'draw' : this.aim.slow > 0.5 ? 'hold' : 'idle');
     this.timeScale = damp(this.timeScale, target, 8, dt);
     let dtW = dt * this.timeScale;
     if (fx.hitstopT > 0) dtW = 0;
@@ -415,6 +432,7 @@ class Game {
     this.hand.update(dt, { speed: this.player.speed, grounded: this.player.grounded || this.player.fly, sprint: this.player.sprint });
     fx.update(dt);
     shared.uniforms.uTime.value = this.world.time;
+    shared.uniforms.uBoil.value = Math.floor(performance.now() / 125) % 997;
     this.sky.material.uniforms.uTime.value += dt;
     this.audio.updateListener(this.camera);
     this.updateSun();

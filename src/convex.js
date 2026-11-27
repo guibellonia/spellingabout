@@ -1,9 +1,11 @@
 // Convex polyhedra: construction, exact plane slicing, fracture and conversion
 // to three.js geometry. Every destructible thing in the world is one of these.
 //
-// A hull is an array of faces: { v: [[x,y,z], ...] (CCW seen from outside), m: material id, b: birth time }
-// Coordinates are local to the piece. Slicing keeps texture coordinates continuous
-// by carrying a texture-space offset per piece (see world.js).
+// A hull is an array of faces: { v: [[x,y,z], ...] (CCW seen from outside), t: [[x,y,z], ...], m: material id, b: birth }
+// `v` are the real (possibly bent / leaning) positions, local to the piece.
+// `t` are canonical "drawing" coordinates in the building frame: facades, windows and hatching
+// are painted from them, so they lean and twist together with the geometry, and they are
+// interpolated through every cut so a sliced wall keeps its drawing.
 import * as THREE from 'three';
 import { ConvexHull } from 'three/examples/jsm/math/ConvexHull.js';
 
@@ -22,6 +24,8 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const len = (a) => Math.hypot(a[0], a[1], a[2]);
 const norm = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const cp = (p) => [p[0], p[1], p[2]];
 
 export function faceNormal(v) {
   let nx = 0, ny = 0, nz = 0;
@@ -40,25 +44,23 @@ function polyCentroid(v) {
   return [x / v.length, y / v.length, z / v.length];
 }
 
-function cleanPoly(v) {
-  const out = [];
-  for (const p of v) {
-    const q = out[out.length - 1];
-    if (!q || Math.abs(q[0] - p[0]) + Math.abs(q[1] - p[1]) + Math.abs(q[2] - p[2]) > 1e-6) out.push(p);
+const near = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 1e-6;
+
+function cleanPoly(v, t) {
+  const ov = [], ot = [];
+  for (let i = 0; i < v.length; i++) {
+    if (ov.length && near(ov[ov.length - 1], v[i])) continue;
+    ov.push(v[i]); ot.push(t[i]);
   }
-  while (out.length > 1) {
-    const a = out[0], b = out[out.length - 1];
-    if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) <= 1e-6) out.pop();
-    else break;
-  }
-  return out;
+  while (ov.length > 1 && near(ov[0], ov[ov.length - 1])) { ov.pop(); ot.pop(); }
+  return [ov, ot];
 }
 
 // Orient every face so its Newell normal points away from the interior point c.
 export function orientFaces(faces, c) {
   for (const f of faces) {
     const n = faceNormal(f.v);
-    if (dot(n, sub(polyCentroid(f.v), c)) < 0) f.v.reverse();
+    if (dot(n, sub(polyCentroid(f.v), c)) < 0) { f.v.reverse(); f.t?.reverse(); }
   }
   return faces;
 }
@@ -94,6 +96,7 @@ export function volumeCentroid(faces) {
   return { volume: vol, centroid: [cx / vol, cy / vol, cz / vol] };
 }
 
+// moves the real positions only (the drawing coordinates stay put)
 export function translateFaces(faces, d) {
   for (const f of faces) for (let i = 0; i < f.v.length; i++) f.v[i] = add(f.v[i], d);
   return faces;
@@ -123,7 +126,7 @@ export function uniquePoints(faces) {
 }
 
 export function cloneFaces(faces) {
-  return faces.map((f) => ({ v: f.v.map((p) => [p[0], p[1], p[2]]), m: f.m, b: f.b }));
+  return faces.map((f) => ({ v: f.v.map(cp), t: (f.t || f.v).map(cp), m: f.m, b: f.b }));
 }
 
 // ---------------------------------------------------------------- slicing
@@ -131,53 +134,53 @@ export function cloneFaces(faces) {
 export function sliceFaces(faces, n, d, birth = 0, capMat = MAT.CUT) {
   const front = [], back = [], cap = [];
   let anyF = false, anyB = false;
-  for (const f of faces) {
-    const v = f.v;
-    const ds = v.map((p) => dot(n, p) - d);
-    for (const x of ds) { if (x > EPS) anyF = true; else if (x < -EPS) anyB = true; }
+  for (const f of faces) for (const p of f.v) {
+    const x = dot(n, p) - d;
+    if (x > EPS) anyF = true; else if (x < -EPS) anyB = true;
   }
   if (!anyF || !anyB) return null;
 
   for (const f of faces) {
-    const v = f.v, cnt = v.length;
+    const v = f.v, t = f.t || f.v, cnt = v.length;
     const ds = v.map((p) => dot(n, p) - d);
-    const fp = [], bp = [];
+    const fv = [], ft = [], bv = [], bt = [];
     for (let i = 0; i < cnt; i++) {
-      const a = v[i], b = v[(i + 1) % cnt];
-      const da = ds[i], db = ds[(i + 1) % cnt];
-      if (da >= -EPS) fp.push(a);
-      if (da <= EPS) bp.push(a);
-      if (Math.abs(da) <= EPS) cap.push(a);
+      const j = (i + 1) % cnt;
+      const a = v[i], b = v[j], ta = t[i], tb = t[j];
+      const da = ds[i], db = ds[j];
+      if (da >= -EPS) { fv.push(a); ft.push(ta); }
+      if (da <= EPS) { bv.push(a); bt.push(ta); }
+      if (Math.abs(da) <= EPS) cap.push({ p: a, t: ta });
       if ((da > EPS && db < -EPS) || (da < -EPS && db > EPS)) {
-        const t = da / (da - db);
-        const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-        fp.push(p); bp.push(p); cap.push(p);
+        const k = da / (da - db);
+        const p = lerp3(a, b, k), tp = lerp3(ta, tb, k);
+        fv.push(p); ft.push(tp); bv.push(p); bt.push(tp); cap.push({ p, t: tp });
       }
     }
-    const cf = cleanPoly(fp), cb = cleanPoly(bp);
-    if (cf.length >= 3 && len(faceNormal(cf)) > 1e-9) front.push({ v: cf, m: f.m, b: f.b });
-    if (cb.length >= 3 && len(faceNormal(cb)) > 1e-9) back.push({ v: cb, m: f.m, b: f.b });
+    const [cfv, cft] = cleanPoly(fv, ft), [cbv, cbt] = cleanPoly(bv, bt);
+    if (cfv.length >= 3 && len(faceNormal(cfv)) > 1e-9) front.push({ v: cfv, t: cft, m: f.m, b: f.b });
+    if (cbv.length >= 3 && len(faceNormal(cbv)) > 1e-9) back.push({ v: cbv, t: cbt, m: f.m, b: f.b });
   }
 
   // Cap polygon: convex hull of the intersection points in the plane.
   const u = norm(Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0]));
   const w = cross(n, u);
-  const c = polyCentroid(cap.length ? cap : [[0, 0, 0]]);
+  const c = polyCentroid(cap.length ? cap.map((q) => q.p) : [[0, 0, 0]]);
   const pts2 = [];
   const seen = new Set();
-  for (const p of cap) {
-    const q = sub(p, c);
-    const x = dot(q, u), y = dot(q, w);
+  for (const q of cap) {
+    const r = sub(q.p, c);
+    const x = dot(r, u), y = dot(r, w);
     const key = `${Math.round(x * 2e4)},${Math.round(y * 2e4)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    pts2.push({ x, y, p });
+    pts2.push({ x, y, p: q.p, t: q.t });
   }
   const hull2 = convexHull2D(pts2);
   if (hull2.length >= 3) {
-    const ring = hull2.map((h) => h.p); // CCW around +n
-    back.push({ v: ring.map((p) => [p[0], p[1], p[2]]), m: capMat, b: birth });
-    front.push({ v: ring.slice().reverse().map((p) => [p[0], p[1], p[2]]), m: capMat, b: birth });
+    back.push({ v: hull2.map((h) => cp(h.p)), t: hull2.map((h) => cp(h.t)), m: capMat, b: birth });
+    const rev = hull2.slice().reverse();
+    front.push({ v: rev.map((h) => cp(h.p)), t: rev.map((h) => cp(h.t)), m: capMat, b: birth });
   }
   if (front.length < 4 || back.length < 4) return null;
   return [front, back];
@@ -217,12 +220,8 @@ export function fractureFaces(faces, count, rng, birth = 0, focus = null) {
       centroid[1] + (rng.next() - 0.5) * size[1] * 0.5,
       centroid[2] + (rng.next() - 0.5) * size[2] * 0.5,
     ];
-    if (focus && rng.chance(0.5)) {
-      const t = 0.35;
-      pt = [pt[0] + (focus[0] - pt[0]) * t, pt[1] + (focus[1] - pt[1]) * t, pt[2] + (focus[2] - pt[2]) * t];
-    }
-    // favour planes that cut across the longest axis
-    let nrm = norm([rng.gauss() + size[0] * 0.3 * rng.sign(), rng.gauss() + size[1] * 0.3 * rng.sign(), rng.gauss() + size[2] * 0.3 * rng.sign()]);
+    if (focus && rng.chance(0.5)) pt = lerp3(pt, focus, 0.35);
+    const nrm = norm([rng.gauss() + size[0] * 0.3 * rng.sign(), rng.gauss() + size[1] * 0.3 * rng.sign(), rng.gauss() + size[2] * 0.3 * rng.sign()]);
     const r = sliceFaces(p.f, nrm, dot(nrm, pt), birth);
     if (!r) continue;
     const va = volumeCentroid(r[0]).volume, vb = volumeCentroid(r[1]).volume;
@@ -234,20 +233,24 @@ export function fractureFaces(faces, count, rng, birth = 0, focus = null) {
 }
 
 // ---------------------------------------------------------------- geometry
-export function facesToGeometry(faces, texOffset = [0, 0, 0]) {
+export function facesToGeometry(faces) {
   let tri = 0;
   for (const f of faces) tri += f.v.length - 2;
-  const pos = new Float32Array(tri * 9), nor = new Float32Array(tri * 9), tex = new Float32Array(tri * 9);
+  const pos = new Float32Array(tri * 9), nor = new Float32Array(tri * 9), tex = new Float32Array(tri * 9), onr = new Float32Array(tri * 9);
   const mat = new Float32Array(tri * 3), bir = new Float32Array(tri * 3);
   let o = 0, o1 = 0;
   for (const f of faces) {
-    const n = norm(faceNormal(f.v));
-    const v = f.v;
+    const v = f.v, t = f.t || f.v;
+    const n = norm(faceNormal(v));
+    const tn0 = faceNormal(t);
+    const tn = len(tn0) > 1e-9 ? norm(tn0) : n;
     for (let i = 1; i < v.length - 1; i++) {
-      for (const p of [v[0], v[i], v[i + 1]]) {
+      for (const k of [0, i, i + 1]) {
+        const p = v[k], q = t[k];
         pos[o] = p[0]; pos[o + 1] = p[1]; pos[o + 2] = p[2];
         nor[o] = n[0]; nor[o + 1] = n[1]; nor[o + 2] = n[2];
-        tex[o] = p[0] + texOffset[0]; tex[o + 1] = p[1] + texOffset[1]; tex[o + 2] = p[2] + texOffset[2];
+        onr[o] = tn[0]; onr[o + 1] = tn[1]; onr[o + 2] = tn[2];
+        tex[o] = q[0]; tex[o + 1] = q[1]; tex[o + 2] = q[2];
         mat[o1] = f.m; bir[o1] = f.b ?? -1e4;
         o += 3; o1 += 1;
       }
@@ -256,7 +259,7 @@ export function facesToGeometry(faces, texOffset = [0, 0, 0]) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  g.setAttribute('aObjN', new THREE.BufferAttribute(nor.slice(), 3));
+  g.setAttribute('aObjN', new THREE.BufferAttribute(onr, 3));
   g.setAttribute('aTex', new THREE.BufferAttribute(tex, 3));
   g.setAttribute('aMat', new THREE.BufferAttribute(mat, 1));
   g.setAttribute('aBirth', new THREE.BufferAttribute(bir, 1));
@@ -265,9 +268,9 @@ export function facesToGeometry(faces, texOffset = [0, 0, 0]) {
 }
 
 // ---------------------------------------------------------------- builders
-// All builders produce faces in the caller's (building) frame.
+// All builders produce faces in the caller's (building) frame, with t = v (canonical).
 function polyFaces(polys, mats) {
-  const faces = polys.map((v, i) => ({ v, m: Array.isArray(mats) ? mats[i] : mats, b: -1e4 }));
+  const faces = polys.map((v, i) => ({ v: v.map(cp), t: v.map(cp), m: Array.isArray(mats) ? mats[i] : mats, b: -1e4 }));
   const pts = allPoints(faces);
   const c = scl(pts.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / pts.length);
   return orientFaces(faces, c);
@@ -278,8 +281,8 @@ export function box(x0, y0, z0, x1, y1, z1, mats) {
   const m = typeof mats === 'number' ? { side: mats, top: mats, bottom: mats } : mats;
   const P = (x, y, z) => [x, y, z];
   return polyFaces([
-    [P(x0, y0, z0), P(x1, y0, z0), P(x1, y0, z1), P(x0, y0, z1)], // bottom
-    [P(x0, y1, z0), P(x0, y1, z1), P(x1, y1, z1), P(x1, y1, z0)], // top
+    [P(x0, y0, z0), P(x1, y0, z0), P(x1, y0, z1), P(x0, y0, z1)],
+    [P(x0, y1, z0), P(x0, y1, z1), P(x1, y1, z1), P(x1, y1, z0)],
     [P(x0, y0, z0), P(x0, y0, z1), P(x0, y1, z1), P(x0, y1, z0)],
     [P(x1, y0, z0), P(x1, y1, z0), P(x1, y1, z1), P(x1, y0, z1)],
     [P(x0, y0, z0), P(x0, y1, z0), P(x1, y1, z0), P(x1, y0, z0)],
@@ -287,29 +290,34 @@ export function box(x0, y0, z0, x1, y1, z1, mats) {
   ], [m.bottom, m.top, m.side, m.side, m.side, m.side]);
 }
 
-// Box rotated around Y by `rot` and centred at (cx, cz). Used for oriented walls.
-export function orientedBox(cx, y0, cz, hw, hd, y1, rot, mats) {
-  const f = box(-hw, y0, -hd, hw, y1, hd, mats);
-  const c = Math.cos(rot), s = Math.sin(rot);
-  for (const face of f) face.v = face.v.map((p) => [cx + p[0] * c + p[2] * s, p[1], cz - p[0] * s + p[2] * c]);
-  return f;
-}
-
 // Gable roof: ridge along Z. Base rectangle [x0,x1]x[z0,z1] at y0, ridge height h.
-export function gable(x0, z0, x1, z1, y0, h, roofMat, gableMat) {
-  const xm = (x0 + x1) / 2, y1 = y0 + h;
+// skew moves the ridge sideways (asymmetric roof), tilt raises one end of the ridge.
+export function gable(x0, z0, x1, z1, y0, h, roofMat, gableMat, skew = 0, tilt = 0) {
+  const xm = (x0 + x1) / 2 + skew;
+  const ya = y0 + h + tilt, yb = y0 + h - tilt;
+  if (tilt) {
+    // a sagging / tilted ridge makes the slopes non-planar: let the hull triangulate them
+    const real = [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [xm, ya, z0], [xm, yb, z1]];
+    const canon = [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [xm, y0 + h, z0], [xm, y0 + h, z1]];
+    const faces = hullFromPoints(real, roofMat, canon);
+    for (const f of faces) {
+      const n = norm(faceNormal(f.t));
+      if (Math.abs(n[2]) > 0.7) f.m = gableMat;
+    }
+    return faces;
+  }
   return polyFaces([
     [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
-    [[x0, y0, z0], [x0, y0, z1], [xm, y1, z1], [xm, y1, z0]],
-    [[x1, y0, z0], [xm, y1, z0], [xm, y1, z1], [x1, y0, z1]],
-    [[x0, y0, z0], [xm, y1, z0], [x1, y0, z0]],
-    [[x0, y0, z1], [x1, y0, z1], [xm, y1, z1]],
+    [[x0, y0, z0], [x0, y0, z1], [xm, yb, z1], [xm, ya, z0]],
+    [[x1, y0, z0], [xm, ya, z0], [xm, yb, z1], [x1, y0, z1]],
+    [[x0, y0, z0], [xm, ya, z0], [x1, y0, z0]],
+    [[x0, y0, z1], [x1, y0, z1], [xm, yb, z1]],
   ], [roofMat, roofMat, roofMat, gableMat, gableMat]);
 }
 
-// Pyramid / hip roof with apex above the centre (apexInset 0 -> pyramid).
-export function pyramid(x0, z0, x1, z1, y0, h, mat) {
-  const xm = (x0 + x1) / 2, zm = (z0 + z1) / 2, y1 = y0 + h;
+// Pyramid / hip roof with apex above the centre, optionally pushed off-centre (crooked).
+export function pyramid(x0, z0, x1, z1, y0, h, mat, ax = 0, az = 0) {
+  const xm = (x0 + x1) / 2 + ax, zm = (z0 + z1) / 2 + az, y1 = y0 + h;
   const A = [xm, y1, zm];
   return polyFaces([
     [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
@@ -320,13 +328,13 @@ export function pyramid(x0, z0, x1, z1, y0, h, mat) {
   ], mat);
 }
 
-// Frustum / cylinder around the Y axis at (cx, cz).
-export function cylinder(cx, cz, r0, r1, y0, y1, seg, sideMat, capMat = sideMat, phase = 0) {
+// Frustum / cylinder around the Y axis at (cx, cz); the top ring can be shifted (lean).
+export function cylinder(cx, cz, r0, r1, y0, y1, seg, sideMat, capMat = sideMat, phase = 0, lx = 0, lz = 0) {
   const bot = [], top = [];
   for (let i = 0; i < seg; i++) {
     const a = phase + (i / seg) * Math.PI * 2;
     bot.push([cx + Math.cos(a) * r0, y0, cz + Math.sin(a) * r0]);
-    top.push([cx + Math.cos(a) * r1, y1, cz + Math.sin(a) * r1]);
+    top.push([cx + lx + Math.cos(a) * r1, y1, cz + lz + Math.sin(a) * r1]);
   }
   const polys = [bot, top.slice()], mats = [capMat, capMat];
   for (let i = 0; i < seg; i++) {
@@ -337,8 +345,8 @@ export function cylinder(cx, cz, r0, r1, y0, y1, seg, sideMat, capMat = sideMat,
   return polyFaces(polys, mats);
 }
 
-export function cone(cx, cz, r, y0, h, seg, mat, capMat = mat, phase = 0) {
-  const bot = [], A = [cx, y0 + h, cz];
+export function cone(cx, cz, r, y0, h, seg, mat, capMat = mat, phase = 0, ax = 0, az = 0) {
+  const bot = [], A = [cx + ax, y0 + h, cz + az];
   for (let i = 0; i < seg; i++) {
     const a = phase + (i / seg) * Math.PI * 2;
     bot.push([cx + Math.cos(a) * r, y0, cz + Math.sin(a) * r]);
@@ -360,26 +368,43 @@ export function voussoir(cx, cy, ri, ro, a0, a1, z0, z1, mat) {
   ], mat);
 }
 
-// General convex hull of points (for organic shapes such as canopies and rocks).
-export function hullFromPoints(points, mat) {
+// General convex hull of points; texPoints (same order) give the drawing coordinates.
+export function hullFromPoints(points, mat, texPoints = null) {
   const ch = new ConvexHull().setFromPoints(points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
+  const key = (q) => `${q[0].toFixed(5)},${q[1].toFixed(5)},${q[2].toFixed(5)}`;
+  const lut = new Map(points.map((p, i) => [key(p), texPoints ? texPoints[i] : p]));
   const faces = [];
   for (const f of ch.faces) {
-    const v = [];
+    const v = [], t = [];
     let e = f.edge;
-    do { const q = e.head().point; v.push([q.x, q.y, q.z]); e = e.next; } while (e !== f.edge);
-    faces.push({ v, m: mat, b: -1e4 });
+    do {
+      const q = e.head().point;
+      const pv = [q.x, q.y, q.z];
+      v.push(pv); t.push(cp(lut.get(key(pv)) || pv));
+      e = e.next;
+    } while (e !== f.edge);
+    faces.push({ v, t, m: mat, b: -1e4 });
   }
   const pts = allPoints(faces);
   const c = scl(pts.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / pts.length);
   return orientFaces(faces, c);
 }
 
-// Apply a rigid transform (rotation about Y then translation) to faces.
+// Rigid transform of the canonical shape (rotation about Y then translation): moves v and t.
 export function transformFaces(faces, rotY, tx, ty, tz) {
   const c = Math.cos(rotY), s = Math.sin(rotY);
-  for (const f of faces) f.v = f.v.map((p) => [tx + p[0] * c + p[2] * s, ty + p[1], tz - p[0] * s + p[2] * c]);
+  const f3 = (p) => [tx + p[0] * c + p[2] * s, ty + p[1], tz - p[0] * s + p[2] * c];
+  for (const f of faces) { f.v = f.v.map(f3); f.t = (f.t || f.v).map(f3); }
   return faces;
+}
+
+// Bend the real geometry only (the drawing follows): fn([x,y,z]) -> [x,y,z]. Use affine maps so
+// faces stay planar and the hull stays convex.
+export function deformFaces(faces, fn) {
+  for (const f of faces) { if (!f.t) f.t = f.v.map(cp); f.v = f.v.map(fn); }
+  const pts = allPoints(faces);
+  const c = scl(pts.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / pts.length);
+  return orientFaces(faces, c);
 }
 
 export const vec = { sub, add, scl, dot, cross, len, norm };

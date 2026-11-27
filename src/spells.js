@@ -83,6 +83,132 @@ export class Spells {
     return { point: g.camera.position.clone().addScaledVector(dir, fallback), normal: UP.clone(), piece: null, dist: fallback, miss: true };
   }
 
+
+  // ------------------------------------------------------------ shared targeting (cast + aim preview)
+  firePath(from, target, speed = 48, gravity = 2, maxT = 5) {
+    const g = this.g;
+    const dir = target.clone().sub(from).normalize();
+    const vel = dir.multiplyScalar(speed);
+    const pos = from.clone(), pts = [pos.clone()];
+    const dt = 0.035;
+    for (let t = 0; t < maxT; t += dt) {
+      const prev = pos.clone();
+      vel.y -= gravity * dt;
+      pos.addScaledVector(vel, dt);
+      const seg = pos.clone().sub(prev), len = seg.length();
+      const hit = g.world.raycast(prev, seg.multiplyScalar(1 / len), len, g.player.collider);
+      if (hit) { pts.push(hit.point.clone()); return { pts, hit }; }
+      pts.push(pos.clone());
+    }
+    return { pts, hit: { point: pos.clone(), normal: UP.clone(), miss: true } };
+  }
+
+  holePlan(dir, size = 0.25) {
+    const hit = this.aim(dir, 120, 40);
+    const r = Math.min(5.5, 1.4 + size * 7);
+    const pos = hit.miss ? hit.point : hit.point.clone().addScaledVector(hit.normal, r * 1.6).add(V(0, r * 0.8, 0));
+    return { pos, r, R: r * 7.5 };
+  }
+
+  monolithPlan(dir, size = 0.25) {
+    const hit = this.aim(dir, 250, 30);
+    const s = Math.max(2.2, Math.min(7.5, 1.8 + size * 12));
+    return { ground: hit.point.clone(), s };
+  }
+
+  blinkPlan(dir) {
+    const hit = this.aim(dir, 80, 40);
+    if (hit.miss) return hit.point.clone();
+    return hit.point.clone().addScaledVector(hit.normal, 1.0).add(V(0, hit.normal.y > 0.5 ? 0.2 : 0, 0));
+  }
+
+  coneTargets(dir, R, ang, inner = 6) {
+    const g = this.g, w = g.world, eye = g.camera.position.clone(), cosA = Math.cos(ang), out = [];
+    for (const p of w.piecesInSphere(eye, R)) {
+      const v = w.pos(p).sub(eye);
+      const d = v.length();
+      if (d < 0.5) continue;
+      const c = v.multiplyScalar(1 / d).dot(dir);
+      if (c < cosA && d > inner) continue;
+      out.push(p);
+    }
+    return out;
+  }
+
+  // what a spell will do if released now (used by the aim mode markers)
+  preview(id, ctx) {
+    const g = this.g, w = g.world, dir = ctx.dir;
+    const out = { pieces: [], plane: null, rings: [], path: null, sphere: null, box: null, ghost: null };
+    const near = (c, r) => w.piecesInSphere(c, r);
+    switch (id) {
+      case 'cut': {
+        const pl = this.cutPlan(ctx.ndcA, ctx.ndcB);
+        out.pieces = this.cutTargets(pl, 220);
+        out.plane = { n: pl.n, d: pl.d };
+        break;
+      }
+      case 'fireball': {
+        const fp = this.firePath(g.hand.tipWorld(), this.aim(dir, 300, 120).point);
+        out.path = fp.pts; out.rings.push({ pos: fp.hit.point, normal: fp.hit.normal, r: 7.5 });
+        out.pieces = near(fp.hit.point, 7.5);
+        break;
+      }
+      case 'ice': {
+        const from = g.hand.tipWorld(), hit = this.aim(dir, 300, 150);
+        out.path = [from, hit.point.clone()];
+        const d = hit.point.clone().sub(from).normalize();
+        const skip = new Set();
+        let o = from.clone();
+        for (let i = 0; i < 6; i++) {
+          const h = w.raycastFilter(o, d, 300, g.player.collider, (h) => !skip.has(h));
+          if (!h) break;
+          if (h.piece) { out.pieces.push(h.piece); skip.add(h.piece.collider.handle); }
+          else { out.rings.push({ pos: h.point, normal: h.normal, r: 3.5 }); break; }
+          o = h.point.clone().addScaledVector(d, 0.05);
+        }
+        break;
+      }
+      case 'lightning': {
+        const hit = this.aim(dir, 400, 70);
+        out.rings.push({ pos: hit.point, normal: hit.normal, r: 4.5 }, { pos: hit.point, normal: UP, r: 16, faint: true });
+        out.pieces = near(hit.point, 4.5);
+        break;
+      }
+      case 'meteor': {
+        const hit = this.aim(dir, 400, 60);
+        out.rings.push({ pos: hit.point, normal: UP, r: 12 }, { pos: hit.point, normal: UP, r: 20, faint: true });
+        out.pieces = near(hit.point, 14);
+        break;
+      }
+      case 'blackhole': {
+        const h = this.holePlan(dir, ctx.size);
+        out.sphere = { pos: h.pos, r: h.r };
+        out.rings.push({ pos: h.pos, normal: UP, r: h.R });
+        out.pieces = near(h.pos, h.R);
+        break;
+      }
+      case 'monolith': {
+        const m = this.monolithPlan(dir, ctx.size);
+        out.box = { pos: m.ground.clone().add(V(0, m.s / 2, 0)), s: m.s };
+        out.rings.push({ pos: m.ground, normal: UP, r: m.s * 1.6 });
+        out.pieces = near(m.ground, m.s);
+        break;
+      }
+      case 'blink': {
+        const dest = this.blinkPlan(dir);
+        out.ghost = dest;
+        out.path = [g.player.feet().add(V(0, 1, 0)), dest.clone().add(V(0, 1, 0))];
+        break;
+      }
+      case 'repulse': out.pieces = this.coneTargets(dir, 42, 0.75); out.rings.push({ pos: g.camera.position.clone().addScaledVector(dir, 10), normal: dir, r: 7, faint: true }); break;
+      case 'pull': out.pieces = this.coneTargets(dir, 60, 0.5, 0); break;
+      case 'slam': { const f = g.player.feet(); out.rings.push({ pos: f, normal: UP, r: 24 }); out.pieces = near(f, 24); break; }
+      default: break;
+    }
+    if (out.pieces.length > 200) out.pieces.length = 200;
+    return out;
+  }
+
   canCast(id) {
     const now = performance.now() / 1000;
     if ((this.cool[id] || 0) > now) return false;
@@ -103,49 +229,57 @@ export class Spells {
   }
 
   // ------------------------------------------------------------ SPACE CUT
-  cast_cut(ctx) {
-    const g = this.g, w = g.world, cam = g.camera;
-    let A = ctx.ndcA, B = ctx.ndcB;
-    if (!A || !B) { A = this.lastCut.a.clone(); B = this.lastCut.b.clone(); }
-    else this.lastCut = { a: A.clone(), b: B.clone() };
+  // the cutting plane through the eye and two screen points (NDC)
+  cutPlan(A, B) {
+    const cam = this.g.camera;
     const dA = this.rayFromNDC(A), dB = this.rayFromNDC(B);
     const eye = cam.position.clone();
-    let n = V().crossVectors(dA, dB);
+    const n = V().crossVectors(dA, dB);
     if (n.lengthSq() < 1e-8) {
       const right = V(1, 0, 0).applyQuaternion(cam.quaternion), up = V(0, 1, 0).applyQuaternion(cam.quaternion);
       const sd = right.multiplyScalar(B.x - A.x).add(up.multiplyScalar(B.y - A.y));
       n.crossVectors(cam.getWorldDirection(V()), sd);
     }
     n.normalize();
-    const d = n.dot(eye);
     const e1 = dA.clone(), e2 = V().crossVectors(n, dA).normalize();
     const thB = Math.atan2(dB.dot(e2), dB.dot(e1));
     const ext = Math.abs(thB) * 0.3 + 0.06;
-    const lo = Math.min(0, thB) - ext, hi = Math.max(0, thB) + ext;
-    const birth = w.time;
-    const pal = this.pal('cut');
+    return { A, B, dA, dB, eye, n, d: n.dot(eye), e1, e2, lo: Math.min(0, thB) - ext, hi: Math.max(0, thB) + ext };
+  }
 
-    // gather targets in the wedge
-    const targets = [];
-    const tmp = V();
+  cutTargets(pl, limit = 260) {
+    const w = this.g.world, out = [], tmp = V();
     for (const p of w.pieces) {
-      w.pos(p, tmp).sub(eye);
+      w.pos(p, tmp).sub(pl.eye);
       const dist = tmp.length();
       if (dist > 360 || dist < 0.3) continue;
-      const sd = n.dot(tmp);
+      const sd = pl.n.dot(tmp);
       if (Math.abs(sd) > p.radius) continue;
-      tmp.addScaledVector(n, -sd);
+      tmp.addScaledVector(pl.n, -sd);
       const ql = tmp.length();
-      const th = Math.atan2(tmp.dot(e2), tmp.dot(e1));
+      const th = Math.atan2(tmp.dot(pl.e2), tmp.dot(pl.e1));
       const m = Math.asin(Math.min(1, p.radius / Math.max(ql, 0.01)));
-      if (th + m < lo || th - m > hi) continue;
-      targets.push({ p, dist });
+      if (th + m < pl.lo || th - m > pl.hi) continue;
+      out.push({ p, dist });
     }
-    targets.sort((a, b) => a.dist - b.dist);
+    out.sort((a, b) => a.dist - b.dist);
+    return out.slice(0, limit).map((o) => o.p);
+  }
+
+  cast_cut(ctx) {
+    const g = this.g, w = g.world, cam = g.camera;
+    let A = ctx.ndcA, B = ctx.ndcB;
+    if (!A || !B) { A = this.lastCut.a.clone(); B = this.lastCut.b.clone(); }
+    else this.lastCut = { a: A.clone(), b: B.clone() };
+    const pl = this.cutPlan(A, B);
+    const { dA, dB, eye, n, d } = pl;
+    const birth = w.time;
+    const pal = this.pal('cut');
+    const targets = this.cutTargets(pl).map((p) => ({ p }));
     const affected = new Set();
     const capCenters = [];
     let sliced = 0;
-    for (const { p } of targets.slice(0, 260)) {
+    for (const { p } of targets) {
       const c = w.pos(p);
       const res = w.slice(p, n, d, birth);
       if (!res) continue;
@@ -363,10 +497,7 @@ export class Spells {
   cast_blackhole(ctx) {
     const g = this.g, pal = this.pal('blackhole');
     if (this.holes.length >= 2) this.collapseHole(this.holes[0]);
-    const hit = this.aim(ctx.dir, 120, 40);
-    const size = ctx.size ?? 0.25;
-    const r = Math.min(5.5, 1.4 + size * 7);
-    const pos = hit.miss ? hit.point : hit.point.clone().addScaledVector(hit.normal, r * 1.6).add(V(0, r * 0.8, 0));
+    const { pos, r } = this.holePlan(ctx.dir, ctx.size ?? 0.25);
     g.hand.gesture('claw', 'cast', 0.7, 0.4);
     const h = {
       pos, r, R: r * 7.5, life: 0, max: 5.5, pal, captured: new Set(), crushT: 0,
@@ -458,14 +589,15 @@ export class Spells {
   // ------------------------------------------------------------ MONOLITH
   cast_monolith(ctx) {
     const g = this.g, w = g.world, pal = this.pal('monolith');
-    const hit = this.aim(ctx.dir, 250, 30);
-    const s = Math.max(2.2, Math.min(7.5, 1.8 + (ctx.size ?? 0.25) * 12));
-    const tall = Math.random() < 0.5 ? 2.2 : 1;
+    const plan = this.monolithPlan(ctx.dir, ctx.size ?? 0.25);
+    const hit = { point: plan.ground };
+    const s = plan.s;
+    const tall = ctx.tall ? 2.2 : 1;
     const pos = hit.point.clone().add(V(0, s * tall * 0.5 + 16, 0));
     const faces = box(-s / 2, -s * tall / 2, -s / 2, s / 2, s * tall / 2, s / 2, MAT.MONOLITH);
     const B = { id: -1, kind: 'monolith', active: true, pieces: new Set(), seed: Math.random(), sound: 'stone' };
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rnd(-0.15, 0.15), rnd(0, 6.28), rnd(-0.15, 0.15)));
-    w.addPiece({ faces, texOffset: [0, 0, 0], pos, quat: q, building: B, dynamic: true, home: null, vel: { x: 0, y: -14, z: 0 } });
+    w.addPiece({ faces, pos, quat: q, building: B, dynamic: true, home: null, vel: { x: 0, y: -14, z: 0 } });
     g.hand.gesture('open', 'raise', 0.5, 0.2);
     g.audio.play('conjure', { pos: hit.point, volume: 1, ref: 25 });
     g.vfx.ring(hit.point.clone().add(V(0, 0.3, 0)), UP, { color: pal.main, radius: s * 1.6, life: 1.3, width: 0.25, add: pal.add });
@@ -604,10 +736,7 @@ export class Spells {
   // ------------------------------------------------------------ BLINK
   cast_blink(ctx) {
     const g = this.g, pal = this.pal('blink');
-    const hit = this.aim(ctx.dir, 80, 40);
-    let dest;
-    if (hit.miss) dest = hit.point.clone();
-    else dest = hit.point.clone().addScaledVector(hit.normal, 1.0).add(V(0, hit.normal.y > 0.5 ? 0.2 : 0, 0));
+    const dest = this.blinkPlan(ctx.dir);
     const from = g.player.feet();
     g.vfx.burst(from.clone().add(V(0, 1, 0)), 30, { sprite: SPRITE.INK, color: pal.dark, size: 0.6, size1: 0.1, speed: 6, life: 0.9, add: 0, grav: 4 });
     g.vfx.burst(from.clone().add(V(0, 1, 0)), 20, { sprite: SPRITE.SPARK, color: pal.core, color1: pal.main, size: 0.3, size1: 0.05, speed: 10, life: 0.6, add: pal.add, stretch: 0.3 });

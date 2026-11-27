@@ -106,6 +106,9 @@ code { font-family: ui-monospace, monospace; font-size: 14px; }
 #toast .t-sub { font-style: italic; font-size: 18px; text-shadow: 0 0 6px var(--paper); }
 @keyframes stamp { from { transform: scale(1.6) rotate(-4deg); opacity: 0; } to { transform: scale(1) rotate(0); opacity: 1; } }
 
+#aimhint { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); text-align: center; font-size: 18px; line-height: 1.35; text-shadow: 0 0 6px var(--paper), 0 0 3px var(--paper), 0 0 2px var(--paper); white-space: nowrap; }
+#aimhint b { font-size: 22px; }
+#aimhint span { font-style: italic; font-size: 15px; }
 #clock { position: absolute; left: 50%; top: 50%; width: min(70vh, 70vw); height: min(70vh, 70vw); transform: translate(-50%, -50%); opacity: 0.55; }
 #clock svg { width: 100%; height: 100%; fill: none; stroke: #8a5a10; }
 #clock .c1 { stroke-width: 3; } #clock .c2 { stroke-width: 1; stroke-dasharray: 2 5; }

@@ -93,6 +93,13 @@ export class UI {
     g.innerHTML = s;
   }
 
+  aimHint(name, label, count, adjustable) {
+    const el = $('#aimhint');
+    if (!name) { el.classList.add('hidden'); return; }
+    el.classList.remove('hidden');
+    el.innerHTML = `<b>${name}</b>${label ? ` · ${label}` : ''} · ${count} ${count === 1 ? 'alvo' : 'alvos'}<br><span>${adjustable ? 'Q/E ou roda: ajustar · ' : ''}solte para lançar · botão direito cancela</span>`;
+  }
+
   clock(on) { $('#clock').classList.toggle('hidden', !on); }
   clockProgress(k) {
     const a = k * 360;
@@ -193,6 +200,8 @@ export class UI {
     bindCheck('#shadows', 'shadows', (v) => g.setShadows(v));
     bindCheck('#invert', 'invertY');
     bindCheck('#slowmo', 'slowmo');
+    bindRange('#barrel', 'barrel', (v) => { g.post.u.uBarrel.value = v; });
+    bindCheck('#scribble', 'scribble', (v) => { g.post.u.uScribble.value = v ? 1 : 0; });
     $('#size').value = st.size;
     fetch('./sfx/credits.json').then((r) => r.json()).then((list) => {
       $('#credits-list').innerHTML = list.map((c) => `<div>“${c.title}” — <a href="${c.page}" target="_blank" rel="noopener">${c.author}</a> (CC0)</div>`).join('');

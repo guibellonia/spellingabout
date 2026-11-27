@@ -39,6 +39,7 @@ export function initMaterials() {
     uWindowGlow: { value: 0.0 },
     uWindowColor: { value: new THREE.Vector3(1.0, 0.75, 0.35) },
     uExposure: { value: 1.0 },
+    uBoil: { value: 0 },
     uContrast: { value: 1.0 },
     uToneBias: { value: 0.0 },
     // hand skin
@@ -61,6 +62,19 @@ varying float vMat;
 varying float vBirth;
 varying float vSeed;
 varying float vViewZ;
+#ifdef HAND
+attribute vec2 aHatch;
+attribute float aPart;
+varying vec2 vHatch;
+varying float vPart;
+uniform float uBoil;
+vec3 bh3(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
+vec3 bnoise(vec3 x) {
+  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(bh3(i), bh3(i + vec3(1,0,0)), f.x), mix(bh3(i + vec3(0,1,0)), bh3(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(bh3(i + vec3(0,0,1)), bh3(i + vec3(1,0,1)), f.x), mix(bh3(i + vec3(0,1,1)), bh3(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+#endif
 `;
 
 const FRAG_PARS = /* glsl */`
@@ -77,6 +91,11 @@ uniform float uInkStrength, uHatchScale, uHatchRef, uWash, uInvertTone, uOil, uF
 uniform vec3 uPalette[16];
 uniform float uSkinTone, uSleeveTone, uSkinPattern;
 uniform vec3 uSkinGlow, uSkinColor, uSleeveColor;
+#ifdef HAND
+varying vec2 vHatch;
+varying float vPart;
+uniform float uBoil;
+#endif
 
 float ihash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float vnoise(vec3 x) {
@@ -186,6 +205,37 @@ const FRAG_MAIN = /* glsl */`
       lines = smoothstep(0.75, 0.95, vnoise(P * 240.0)) * 0.8;
     }
     glow = pat;
+#ifdef HAND
+    // drawn anatomy: joint creases, tendons, nail shine (all wobbled like a pen line)
+    int part = int(vPart + 0.5);
+    float wob = (vnoise(P * 900.0 + uBoil) - 0.5) * 0.0012;
+    if (part == 1 || part == 3) {
+      float along = -P.z + wob;
+      float across = abs(P.x);
+      float back = smoothstep(0.1, 0.4, vObjN.y);
+      float front = smoothstep(-0.1, -0.4, vObjN.y);
+      float cr = smoothstep(0.0007, 0.0001, abs(along - 0.0032)) + 0.8 * smoothstep(0.0006, 0.0001, abs(along - 0.006 - across * 0.15));
+      lines = max(lines, cr * back * smoothstep(0.007, 0.003, across) * 0.85);
+      lines = max(lines, smoothstep(0.0007, 0.0001, abs(along - 0.002)) * front * 0.6);
+    } else if (part == 0) {
+      float back = smoothstep(0.2, 0.5, vObjN.y);
+      float tz = P.z;
+      float ten = 0.0;
+      for (int k = 0; k < 4; k++) {
+        float xi = -0.027 + float(k) * 0.0185 + sin(tz * 110.0 + float(k)) * 0.0014 + wob;
+        ten = max(ten, smoothstep(0.0011, 0.0002, abs(P.x - xi)) * smoothstep(-0.088, -0.072, tz) * smoothstep(0.0, -0.035, tz));
+      }
+      lines = max(lines, ten * back * 0.55);
+      // knuckle wrinkles
+      float kn = smoothstep(0.0012, 0.0002, abs(tz + 0.083 - 0.004 * sin(P.x * 140.0) + wob));
+      lines = max(lines, kn * back * step(0.5, fract(P.x * 160.0)) * 0.7);
+    } else if (part == 2) {
+      albedo = 1.0; darkM *= 0.4;
+    } else if (part == 4) {
+      float vein = smoothstep(0.0008, 0.0002, abs(sin(P.z * 60.0 + 1.0) * 0.006 - P.x * 0.6 + wob)) * smoothstep(0.0, 0.3, -vObjN.y + 0.4);
+      lines = max(lines, vein * 0.35);
+    }
+#endif
   } else if (m == 13) {
     darkM = uSleeveTone; albedo = 1.0 - uSleeveTone * 0.7;
     lines = smoothstep(0.9, 1.0, sin(atan(P.y, P.x) * 9.0 + P.z * 30.0)) * 0.7;
@@ -203,6 +253,10 @@ const FRAG_MAIN = /* glsl */`
   vec2 hp = an.x > an.y && an.x > an.z ? P.zy : (an.y > an.z ? P.xz : P.xy);
   float ang = vSeed * 3.14159;
   hp = mat2(cos(ang), -sin(ang), sin(ang), cos(ang)) * hp;
+#ifdef HAND
+  // cross-contour hatching: strokes wrap around fingers and arm like a pen following the form
+  hp = vHatch * vec2(1.0, 1.35) + vec2(vnoise(vec3(vHatch * 300.0, uBoil)) * 0.0015);
+#endif
   float h = hatchAt(hp, d);
   float wash = floor(d * 3.0 + vnoise(P * 0.7) * 0.8) / 3.0 * 0.75;
   float ink = mix(h, wash, uWash);
@@ -237,19 +291,21 @@ const FRAG_MAIN = /* glsl */`
 `;
 
 // Create a Lambert material that is redrawn as ink.
-export function makeInkMaterial({ side = THREE.FrontSide } = {}) {
+export function makeInkMaterial({ side = THREE.FrontSide, hand = false } = {}) {
   const mat = new THREE.MeshLambertMaterial({ color: 0xffffff, side });
+  if (hand) mat.defines = { HAND: '' };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, shared.uniforms);
+    const boil = hand ? '\n vHatch = aHatch; vPart = aPart;\n transformed += (bnoise(position * 70.0 + uBoil * 1.7) - 0.5) * 0.0016;' : '';
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + VERT_PARS)
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vTex = aTex; vObjN = aObjN; vMat = aMat; vBirth = aBirth; vSeed = aSeed;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vTex = aTex; vObjN = aObjN; vMat = aMat; vBirth = aBirth; vSeed = aSeed;' + boil)
       .replace('#include <project_vertex>', '#include <project_vertex>\n vViewZ = -mvPosition.z;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + FRAG_PARS)
       .replace('#include <opaque_fragment>', FRAG_MAIN);
   };
-  mat.customProgramCacheKey = () => 'ink-v1';
+  mat.customProgramCacheKey = () => (hand ? 'ink-hand-v2' : 'ink-v2');
   return mat;
 }
 

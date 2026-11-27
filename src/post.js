@@ -30,6 +30,8 @@ export class Post {
       uLens: { value: new THREE.Vector4(0.5, 0.5, 0, 0) },
       uTimeStop: { value: 0 }, uGrimoire: { value: 0 }, uRewind: { value: 0 },
       uHurt: { value: 0 },
+      uBarrel: { value: 0.14 }, uWarp: { value: 0.006 }, uScribble: { value: 1 },
+      uAim: { value: 0 }, uAimA: { value: new THREE.Vector2() }, uAimB: { value: new THREE.Vector2() }, uAimColor: { value: new THREE.Vector3(0.7, 0.4, 1) },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: this.u,
@@ -72,6 +74,9 @@ uniform float uImpact, uSlash, uImpactInvert, uFlash, uChroma, uTimeStop, uGrimo
 uniform vec2 uImpactA, uImpactB;
 uniform vec3 uImpactColor, uFlashColor;
 uniform vec4 uLens;
+uniform float uBarrel, uWarp, uScribble, uAim;
+uniform vec2 uAimA, uAimB;
+uniform vec3 uAimColor;
 
 float lin(vec2 uv) { return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, uNear, uFar); }
 float h21(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -126,8 +131,15 @@ float segDist(vec2 p, vec2 a, vec2 b) {
 }
 
 void main() {
-  vec2 uv = vUv;
   float aspect = uRes.x / uRes.y;
+  // curvilinear perspective: the centre swells, verticals bow like an illustrator's perspective
+  vec2 dd = (vUv - 0.5) * vec2(aspect, 1.0);
+  float rmax2 = (aspect * aspect + 1.0) * 0.25;
+  vec2 uv = 0.5 + dd * ((1.0 + uBarrel * dot(dd, dd)) / (1.0 + uBarrel * rmax2)) / vec2(aspect, 1.0);
+  // slow, wandering warp so ruler-straight edges come out hand-drawn
+  float slowT = floor(uTime * 8.0) * 0.004 + uTime * 0.01;
+  uv += (vec2(n2(uv * 2.3 + slowT), n2(uv * 2.3 + 5.2 - slowT)) - 0.5) * uWarp;
+  uv += (vec2(n2(uv * 9.0 + floor(uTime * 8.0)), n2(uv * 9.0 - floor(uTime * 8.0) + 3.1)) - 0.5) * uWarp * 0.25;
   // lens distortion around a black hole
   if (uLens.w > 0.0) {
     vec2 d = (uv - uLens.xy) * vec2(aspect, 1.0);
@@ -146,6 +158,16 @@ void main() {
   float nearBoost = mix(2.1, 1.0, smoothstep(0.4, 5.0, d0));
   float px = uLineWidth * nearBoost * (0.65 + 0.7 * n2(uv * 9.0 + stepT * 0.37)) * (uRes.y / 900.0);
   float edge = edgeAt(euv, d0, c0, max(px, 0.75));
+  // scribble: a second, offset pass of the pen (strongest on close things like the hand)
+  if (uScribble > 0.0) {
+    float nearK = 1.0 - smoothstep(0.6, 25.0, d0);
+    vec2 wob2 = (vec2(n2(uv * vec2(17.0, 29.0) + stepT * 3.1), n2(uv * vec2(29.0, 17.0) - stepT * 2.7)) - 0.5) * (3.0 + nearK * 5.0) / uRes * uRes.y / 900.0;
+    vec4 c2 = texture2D(tColor, uv + wob2);
+    float e2 = edgeAt(uv + wob2, lin(uv + wob2), c2, max(px * 0.7, 0.75));
+    edge = max(edge, e2 * (0.35 + 0.45 * nearK) * uScribble);
+    // pen lifts: small gaps in the lines
+    edge *= mix(1.0, smoothstep(0.08, 0.3, n2(uv * vec2(70.0, 55.0) + stepT * 0.9)), 0.55 * uScribble);
+  }
   edge *= 1.0 - smoothstep(180.0, 700.0, d0) * 0.75;
 
   vec3 col;
@@ -194,7 +216,7 @@ void main() {
   col = mix(col, uFlashColor, uFlash);
 
   // impact frame: negative, high contrast, radial speed lines and the slash itself
-  vec2 pp = vUv * uRes;
+  vec2 pp = uv * uRes;
   vec2 A = uImpactA * uRes, B = uImpactB * uRes;
   float sd = segDist(pp, A, B);
   if (uImpact > 0.0) {
@@ -215,6 +237,19 @@ void main() {
     float glow = exp(-sd / (22.0 * w)) * 0.8;
     col = mix(col, uImpactColor, glow * uSlash);
     col = mix(col, vec3(1.0), core * uSlash);
+  }
+  // aiming guide: a dashed, glowing pen line where the cut will go
+  if (uAim > 0.0) {
+    vec2 A2 = uAimA * uRes, B2 = uAimB * uRes;
+    float ad = segDist(pp, A2, B2);
+    vec2 ab = normalize(B2 - A2 + 1e-5);
+    float along = dot(pp - A2, ab);
+    float w = uRes.y / 900.0;
+    float dash = step(0.42, fract(along / (26.0 * w) - uTime * 1.4));
+    float core = smoothstep(2.2 * w, 0.6 * w, ad) * dash;
+    float glow = exp(-ad / (12.0 * w)) * 0.45;
+    col = mix(col, uAimColor, glow * uAim);
+    col = mix(col, mix(uLineColor, uAimColor, 0.35), core * uAim);
   }
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

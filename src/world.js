@@ -64,7 +64,7 @@ export class World {
         const c = vc.centroid;
         translateFaces(faces, [-c[0], -c[1], -c[2]]);
         const wp = new THREE.Vector3(c[0], c[1], c[2]).applyQuaternion(quat).add(pos);
-        this.addPiece({ faces, texOffset: c, pos: wp, quat: quat.clone(), building: B, dynamic: false, home: true, volume: vc.volume });
+        this.addPiece({ faces, pos: wp, quat: quat.clone(), building: B, dynamic: false, home: true, volume: vc.volume });
       }
     }
     for (const c of this.chunks.values()) this.rebuildChunk(c);
@@ -107,17 +107,17 @@ export class World {
     return building?.sound === 'wood' && !faces.some((f) => f.m === MAT.BASE || f.m === MAT.WALL) ? 'wood' : 'stone';
   }
 
-  addPiece({ faces, texOffset, pos, quat, building, dynamic, home, volume, seed, vel, angvel, birth }) {
+  addPiece({ faces, pos, quat, building, dynamic, home, volume, seed, vel, angvel, birth }) {
     const vol = volume ?? volumeCentroid(faces).volume;
     const p = {
-      id: PID++, faces, texOffset, building, volume: vol, radius: radiusOf(faces),
+      id: PID++, faces, building, volume: vol, radius: radiusOf(faces),
       seed: seed ?? building?.seed ?? Math.random(), kind: this.kindOf(faces, building),
       dynamic: false, mesh: null, floatUntil: 0, prevVel: new THREE.Vector3(), lastSound: -1, born: this.time,
       home: null, chunk: null, kicked: 0,
     };
     if (home === true) p.home = { p: pos.clone(), q: quat.clone() };
     else if (home) p.home = home;
-    p.geom = facesToGeometry(faces, texOffset);
+    p.geom = facesToGeometry(faces);
     const cnt = p.geom.attributes.position.count;
     p.geom.setAttribute('aSeed', new THREE.BufferAttribute(new Float32Array(cnt).fill(p.seed), 1));
     const desc = (dynamic ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.fixed())
@@ -277,6 +277,20 @@ export class World {
     };
   }
 
+  // raycast that skips colliders for which keep(handle) is false
+  raycastFilter(origin, dir, maxDist, exclude, keep) {
+    const ray = new RAPIER.Ray(origin, dir);
+    const hit = this.physics.castRayAndGetNormal(ray, maxDist, true, undefined, undefined, exclude, undefined, (c) => keep(c.handle));
+    if (!hit) return null;
+    const toi = hit.timeOfImpact ?? hit.toi;
+    return {
+      point: new THREE.Vector3(origin.x + dir.x * toi, origin.y + dir.y * toi, origin.z + dir.z * toi),
+      normal: new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z),
+      piece: this.byCollider.get(hit.collider.handle) || null,
+      dist: toi,
+    };
+  }
+
   // ------------------------------------------------------------ forces
   // Add a velocity change (m/s) and spin; queued while time is stopped.
   kick(p, dv, spin = null) {
@@ -344,7 +358,7 @@ export class World {
     let home = null;
     if (p.home) home = { p: new THREE.Vector3(c[0], c[1], c[2]).applyQuaternion(p.home.q).add(p.home.p), q: p.home.q.clone() };
     const child = this.addPiece({
-      faces, texOffset: [p.texOffset[0] + c[0], p.texOffset[1] + c[1], p.texOffset[2] + c[2]],
+      faces,
       pos, quat: q, building: p.building, dynamic: true, home, volume: vc.volume, seed: p.seed, vel, angvel,
     });
     child.kind = p.kind;

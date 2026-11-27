@@ -24,6 +24,7 @@
     <div id="hint">Segure <b>G</b> para abrir o grimório · desenhe com o <b>mouse</b> · <b>Esc</b> menu</div>
     <div id="hotbar"></div>
     <div id="toast"><div class="t-name"></div><div class="t-sub"></div></div>
+    <div id="aimhint" class="hidden"></div>
     <div id="clock" class="hidden">
       <svg viewBox="-100 -100 200 200"><circle r="92" class="c1" /><circle r="80" class="c2" /><g id="ticks"></g><line id="hand-m" x1="0" y1="0" x2="0" y2="-70" /><line id="hand-h" x1="0" y1="0" x2="35" y2="10" /></svg>
     </div>
@@ -46,7 +47,8 @@
         <div><b>WASD</b> andar · <b>Shift</b> correr · <b>Espaço</b> pular</div>
         <div><b>F</b> ou <b>Espaço</b>×2 voar · <b>Espaço/C</b> subir/descer</div>
         <div><b>G</b> (segure) grimório: desenhe formas ou escolha gestos</div>
-        <div><b>Clique</b> relança o feitiço selecionado · <b>1–0</b> escolher · <b>R</b> rebobinar</div>
+        <div><b>Segure o clique</b> para mirar em câmera lenta (Q/E giram o corte) · solte para lançar</div>
+        <div><b>1–0</b> escolher feitiço · <b>R</b> rebobinar</div>
         <div><b>N</b> novo mundo · <b>Esc</b> menu (skins, mundo, ajustes)</div>
       </div>
     </div>
@@ -99,6 +101,8 @@
         <div class="row"><label>Sombras</label><input id="shadows" type="checkbox" /></div>
         <div class="row"><label>Inverter Y</label><input id="invert" type="checkbox" /></div>
         <div class="row"><label>Câmera lenta no grimório</label><input id="slowmo" type="checkbox" /></div>
+        <div class="row"><label>Perspectiva curva</label><input id="barrel" type="range" min="0" max="0.35" step="0.01" /></div>
+        <div class="row"><label>Traço rabiscado</label><input id="scribble" type="checkbox" /></div>
       </section>
       <section data-panel="credits">
         <h2>Créditos</h2>
