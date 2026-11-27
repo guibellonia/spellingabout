@@ -11,7 +11,7 @@ import { Spells, HOTBAR, SPELLS } from './spells.js';
 import { Grimoire } from './grimoire.js';
 import { Aim } from './aim.js';
 import { UI } from './ui.js';
-import { MAP_SKINS, HAND_SKINS, SPELL_SKINS } from './skins.js';
+import { MAP_SKINS, HAND_SKINS, SPELL_SKINS, ECLIPSE } from './skins.js';
 import { MAT } from './convex.js';
 import { hashString, damp } from './rng.js';
 
@@ -87,6 +87,10 @@ class Game {
       this.vfx.emit({ pos, sprite: kind === 'foliage' ? SPRITE.INK : SPRITE.HATCHPUFF, color: this.inkColor(), size: Math.max(0.3, size * 2), size1: Math.max(0.6, size * 4), life: 1.1, alpha: 0.45, add: 0, vel: new THREE.Vector3(0, 0.5, 0) });
     };
 
+    this.sunAlive = true;
+    this.sunDir = SUN_DIR;
+    this.eclipse = { t: 0, target: 0, delay: 0 };
+    this.burstT = 0;
     this.applyMapSkin(this.settings.mapSkin);
     this.applyHandSkin(this.settings.handSkin);
     this.applySpellSkin(this.settings.spellSkin);
@@ -115,6 +119,7 @@ class Game {
     this.seed = seed || `${WORDS[Math.floor(Math.random() * WORDS.length)]}-${Math.floor(Math.random() * 900 + 100)}`;
     this.spells.reset();
     this.vfx.clear();
+    if (this.eclipse) this.restoreSun(true);
     const t0 = performance.now();
     this.city = generateCity(hashString(this.seed), this.settings.size);
     this.world.build(this.city);
@@ -141,26 +146,83 @@ class Game {
 
   // ------------------------------------------------------------ skins
   applyMapSkin(k) {
-    const s = MAP_SKINS[k] || MAP_SKINS.ink;
-    this.settings.mapSkin = k; this.saveSettings();
+    this.settings.mapSkin = MAP_SKINS[k] ? k : 'ink'; this.saveSettings();
+    this.applyLook();
+    this.applyHandSkin(this.settings.handSkin);
+  }
+
+  // the current map skin, blended toward the eclipse look by this.eclipse.t (0..1)
+  applyLook() {
+    const base = MAP_SKINS[this.settings.mapSkin] || MAP_SKINS.ink;
+    const t = this.eclipse?.t || 0;
+    const mix = (a, b) => (Array.isArray(a) ? a.map((v, i) => v + (b[i] - v) * t) : a + (b - a) * t);
+    const pick = (a, b) => (t > 0.5 ? b : a);
+    const s = {
+      paper: mix(base.paper, ECLIPSE.paper), ink: mix(base.ink, ECLIPSE.ink), line: mix(base.line, ECLIPSE.line), fog: mix(base.fog, ECLIPSE.fog),
+      wash: pick(base.wash, ECLIPSE.wash), oil: mix(base.oil, ECLIPSE.oil), invert: pick(base.invert, ECLIPSE.invert),
+      windowGlow: mix(base.windowGlow, ECLIPSE.windowGlow), exposure: mix(base.exposure, ECLIPSE.exposure), contrast: mix(base.contrast, ECLIPSE.contrast),
+      toneBias: mix(base.toneBias, ECLIPSE.toneBias), fogNear: mix(base.fogNear, ECLIPSE.fogNear), fogFar: mix(base.fogFar, ECLIPSE.fogFar),
+      hatchMul: mix(base.hatchMul ?? 1, ECLIPSE.hatchMul),
+      sun: mix(base.sun, ECLIPSE.sun), sunI: mix(base.sunI, ECLIPSE.sunI), hemiSky: mix(base.hemiSky, ECLIPSE.hemiSky), hemiGround: mix(base.hemiGround, ECLIPSE.hemiGround), hemiI: mix(base.hemiI, ECLIPSE.hemiI),
+    };
+    const bp = base.post, ep = ECLIPSE.post, bs = base.sky, es = ECLIPSE.sky;
     const U = shared.uniforms, P = this.post.u;
     U.uPaper.value.set(...s.paper); U.uInk.value.set(...s.ink); U.uLineInk.value.set(...s.ink); U.uFogColor.value.set(...s.fog);
     U.uWash.value = s.wash; U.uOil.value = s.oil; U.uInvertTone.value = s.invert; U.uWindowGlow.value = s.windowGlow;
     U.uExposure.value = s.exposure; U.uContrast.value = s.contrast; U.uToneBias.value = s.toneBias;
-    U.uFogNear.value = s.fogNear; U.uFogFar.value = s.fogFar;
-    if (s.palette) for (const [m, c] of Object.entries(s.palette)) U.uPalette.value[m].set(...c);
-    const p = s.post;
-    P.uPaperAmt.value = p.paper; P.uSplatAmt.value = p.splat; P.uVignette.value = p.vignette; P.uVigColor.value.set(...p.vig);
-    P.uKuwahara.value = p.kuwahara; P.uSat.value = p.sat; P.uGrade.value.set(...p.grade); P.uLineWidth.value = p.lineW;
-    P.uWobble.value = p.wobble; P.uLine.value = p.line; P.uLineColor.value.set(...s.line);
+    U.uFogNear.value = s.fogNear; U.uFogFar.value = s.fogFar; U.uHatchMul.value = s.hatchMul;
+    if (base.palette && t < 0.5) for (const [m, c] of Object.entries(base.palette)) U.uPalette.value[m].set(...c);
+    P.uPaperAmt.value = mix(bp.paper, ep.paper); P.uSplatAmt.value = mix(bp.splat, ep.splat); P.uVignette.value = mix(bp.vignette, ep.vignette);
+    P.uVigColor.value.set(...mix(bp.vig, ep.vig)); P.uKuwahara.value = pick(bp.kuwahara, ep.kuwahara); P.uSat.value = mix(bp.sat, ep.sat);
+    P.uGrade.value.set(...mix(bp.grade, ep.grade)); P.uLineWidth.value = mix(bp.lineW, ep.lineW);
+    P.uWobble.value = mix(bp.wobble, ep.wobble); P.uLine.value = mix(bp.line, ep.line); P.uLineColor.value.set(...s.line);
     const sk = this.sky.material.uniforms;
-    sk.uSkyTop.value.set(...s.sky.top); sk.uSkyHorizon.value.set(...s.sky.horizon); sk.uCloud.value = s.sky.cloud;
-    sk.uCloudColor.value.set(...s.sky.cloudColor); sk.uSunInk.value = s.sky.sunInk;
-    sk.uSunColor.value.set(...(s.sky.sunColor || s.ink)); sk.uSunFill.value = s.sky.sunColor && k === 'sumi' ? 1 : 0;
+    sk.uSkyTop.value.set(...mix(bs.top, es.top)); sk.uSkyHorizon.value.set(...mix(bs.horizon, es.horizon)); sk.uCloud.value = mix(bs.cloud, es.cloud);
+    sk.uCloudColor.value.set(...mix(bs.cloudColor, es.cloudColor)); sk.uSunInk.value = mix(bs.sunInk, es.sunInk);
+    sk.uSunColor.value.set(...(bs.sunColor || base.ink)); sk.uSunFill.value = bs.sunColor && this.settings.mapSkin === 'sumi' ? 1 : 0;
+    sk.uStars.value = t;
     this.sun.color.setRGB(...s.sun); this.sun.intensity = s.sunI * Math.PI;
     this.hemi.color.setRGB(...s.hemiSky); this.hemi.groundColor.setRGB(...s.hemiGround); this.hemi.intensity = s.hemiI * Math.PI;
-    document.body.style.background = `rgb(${s.paper.map((c) => Math.round(c * 255)).join(',')})`;
-    this.applyHandSkin(this.settings.handSkin);
+    const css = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(',')})`;
+    document.body.style.background = css(s.paper);
+    // the HUD and menus follow the page: ink on paper, or white on black after the sun dies
+    document.documentElement.style.setProperty('--paper', css(s.paper));
+    document.documentElement.style.setProperty('--ink', css(s.line));
+    document.documentElement.style.setProperty('--ink-soft', css(mix(base.ink, ECLIPSE.ink).map((v, i) => v * 0.7 + s.paper[i] * 0.3)));
+  }
+
+  // ------------------------------------------------------------ the sun
+  explodeSun() {
+    if (!this.sunAlive) return;
+    this.sunAlive = false;
+    const sk = this.sky.material.uniforms;
+    sk.uSunAlive.value = 0;
+    this.burstT = 0.0001;
+    const far = this.camera.position.clone().addScaledVector(SUN_DIR, 520);
+    const pal = this.spells.pal('cut');
+    this.vfx.emit({ pos: far, sprite: SPRITE.FLARE, color: [1, 0.95, 0.8], size: 260, size1: 700, life: 1.4, add: 1 });
+    this.vfx.burst(far, 70, { sprite: SPRITE.FLAME, color: [1, 0.9, 0.6], color1: [1, 0.4, 0.1], size: 40, size1: 6, speed: 160, life: 2.6, add: 1, drag: 0.6 });
+    this.vfx.burst(far, 50, { sprite: SPRITE.SPARK, color: [1, 1, 0.9], color1: pal.main, size: 10, size1: 2, speed: 260, life: 2.2, add: 1, stretch: 0.15 });
+    this.vfx.ring(far, this.camera.position.clone().sub(far).normalize(), { color: [1, 0.85, 0.5], radius: 520, life: 2.2, width: 0.08, add: 1 });
+    this.fx.flash([1, 0.97, 0.9], 1);
+    this.fx.shake(1.2); this.fx.chroma(2.5);
+    this.audio.play('blackhole_collapse', { volume: 1, bus: 'ui', verb: 1 });
+    this.audio.play('explosion', { volume: 1, rate: 0.55, bus: 'ui', verb: 1, delay: 0.08 });
+    this.audio.play('lightning', { volume: 0.8, rate: 0.7, bus: 'ui', delay: 0.25 });
+    this.audio.play('collapse', { volume: 0.7, rate: 0.6, bus: 'ui', delay: 1.4 });
+    this.ui.toast('O Sol caiu', [1, 0.6, 0.2], 'Rebobinar (R) traz a luz de volta');
+    this.eclipse.target = 1;
+    this.eclipse.delay = 1.1;
+  }
+
+  restoreSun(instant = false) {
+    this.sunAlive = true;
+    this.sky.material.uniforms.uSunAlive.value = 1;
+    this.burstT = 0;
+    this.sky.material.uniforms.uBurst.value = 0;
+    this.eclipse.target = 0;
+    this.eclipse.delay = 0;
+    if (instant) { this.eclipse.t = 0; this.applyLook(); }
   }
 
   applyHandSkin(k) {
@@ -436,6 +498,17 @@ class Game {
     shared.uniforms.uTime.value = this.world.time;
     shared.uniforms.uBoil.value = Math.floor(performance.now() / 125) % 997;
     this.sky.material.uniforms.uTime.value += dt;
+    if (this.burstT > 0) {
+      this.burstT += dt / 2.6;
+      this.sky.material.uniforms.uBurst.value = Math.min(1, this.burstT);
+      if (this.burstT >= 1) this.burstT = 0;
+    }
+    if (this.eclipse.delay > 0) this.eclipse.delay -= dt;
+    else if (Math.abs(this.eclipse.t - this.eclipse.target) > 1e-4) {
+      const step = dt / (this.eclipse.target > this.eclipse.t ? 3.0 : 1.6);
+      this.eclipse.t = this.eclipse.target > this.eclipse.t ? Math.min(this.eclipse.target, this.eclipse.t + step) : Math.max(this.eclipse.target, this.eclipse.t - step);
+      this.applyLook();
+    }
     this.audio.updateListener(this.camera);
     this.updateSun();
 

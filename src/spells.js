@@ -145,6 +145,7 @@ export class Spells {
         const pl = this.cutPlan(ctx.ndcA, ctx.ndcB);
         out.pieces = this.cutTargets(pl, 220);
         out.plane = { n: pl.n, d: pl.d };
+        out.sun = this.cutsSun(pl);
         break;
       }
       case 'fireball': {
@@ -252,7 +253,7 @@ export class Spells {
     for (const p of w.pieces) {
       w.pos(p, tmp).sub(pl.eye);
       const dist = tmp.length();
-      if (dist > 360 || dist < 0.3) continue;
+      if (dist > 950 || dist < 0.3) continue;
       const sd = pl.n.dot(tmp);
       if (Math.abs(sd) > p.radius) continue;
       tmp.addScaledVector(pl.n, -sd);
@@ -266,6 +267,17 @@ export class Spells {
     return out.slice(0, limit).map((o) => o.p);
   }
 
+  // does the cutting plane pass through the sun disc, inside the drawn wedge?
+  cutsSun(pl) {
+    const g = this.g;
+    if (!g.sunAlive || !g.sunDir) return false;
+    const sd = pl.n.dot(g.sunDir);
+    if (Math.abs(sd) > 0.05) return false;
+    const q = g.sunDir.clone().addScaledVector(pl.n, -sd);
+    const th = Math.atan2(q.dot(pl.e2), q.dot(pl.e1));
+    return th > pl.lo - 0.05 && th < pl.hi + 0.05 && g.sunDir.dot(g.camera.getWorldDirection(V())) > 0;
+  }
+
   cast_cut(ctx) {
     const g = this.g, w = g.world, cam = g.camera;
     let A = ctx.ndcA, B = ctx.ndcB;
@@ -273,6 +285,7 @@ export class Spells {
     else this.lastCut = { a: A.clone(), b: B.clone() };
     const pl = this.cutPlan(A, B);
     const { dA, dB, eye, n, d } = pl;
+    if (this.cutsSun(pl)) this.after(0.2, () => g.explodeSun());
     const birth = w.time;
     const pal = this.pal('cut');
     const targets = this.cutTargets(pl).map((p) => ({ p }));
@@ -642,6 +655,7 @@ export class Spells {
     for (const p of this.projectiles) p.trail && (p.trail.dead = true);
     this.projectiles = [];
     const n = g.world.rewind(1.8);
+    if (!g.sunAlive) g.restoreSun();
     g.hand.gesture('pinch', 'cast', 0.8, 0.2);
     g.audio.play('rewind', { volume: 1, bus: 'ui' });
     g.fx.rewind(1.9);

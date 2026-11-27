@@ -11,7 +11,7 @@ import { ConvexHull } from 'three/examples/jsm/math/ConvexHull.js';
 
 export const MAT = {
   PLASTER: 0, STONE: 1, ROOF: 2, WOOD: 3, CUT: 4, GROUND: 5, FOLIAGE: 6, BARK: 7,
-  BASE: 8, CATHEDRAL: 9, DARK: 10, MONOLITH: 11, SKIN: 12, SLEEVE: 13, WALL: 14,
+  BASE: 8, CATHEDRAL: 9, DARK: 10, MONOLITH: 11, SKIN: 12, SLEEVE: 13, WALL: 14, CLOUD: 15,
 };
 
 const EPS = 1e-5;
@@ -206,7 +206,7 @@ function convexHull2D(pts) {
 }
 
 // Break a hull into `count` convex chunks with random planes biased toward `focus`.
-export function fractureFaces(faces, count, rng, birth = 0, focus = null) {
+export function fractureFaces(faces, count, rng, birth = 0, focus = null, capMat = MAT.CUT) {
   let parts = [{ f: faces, vol: volumeCentroid(faces).volume }];
   let guard = 0;
   while (parts.length < count && guard++ < count * 5) {
@@ -222,7 +222,7 @@ export function fractureFaces(faces, count, rng, birth = 0, focus = null) {
     ];
     if (focus && rng.chance(0.5)) pt = lerp3(pt, focus, 0.35);
     const nrm = norm([rng.gauss() + size[0] * 0.3 * rng.sign(), rng.gauss() + size[1] * 0.3 * rng.sign(), rng.gauss() + size[2] * 0.3 * rng.sign()]);
-    const r = sliceFaces(p.f, nrm, dot(nrm, pt), birth);
+    const r = sliceFaces(p.f, nrm, dot(nrm, pt), birth, capMat);
     if (!r) continue;
     const va = volumeCentroid(r[0]).volume, vb = volumeCentroid(r[1]).volume;
     if (va < 1e-4 || vb < 1e-4) continue;

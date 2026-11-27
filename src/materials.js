@@ -40,6 +40,7 @@ export function initMaterials() {
     uWindowColor: { value: new THREE.Vector3(1.0, 0.75, 0.35) },
     uExposure: { value: 1.0 },
     uBoil: { value: 0 },
+    uHatchMul: { value: 1 },
     uContrast: { value: 1.0 },
     uToneBias: { value: 0.0 },
     // hand skin
@@ -87,7 +88,7 @@ varying float vViewZ;
 uniform sampler2D tHatchA, tHatchB, tTimber, tStone, tBase, tCathedral, tRoof, tWood, tCut, tGround, tFoliage, tRunes, tStreet;
 uniform vec2 uStreetMin, uStreetSize;
 uniform vec3 uPaper, uInk, uLineInk, uFogColor, uCutColor, uRuneColor, uWindowColor;
-uniform float uInkStrength, uHatchScale, uHatchRef, uWash, uInvertTone, uOil, uFogNear, uFogFar, uTime, uWindowGlow, uExposure, uContrast, uToneBias;
+uniform float uHatchMul, uInkStrength, uHatchScale, uHatchRef, uWash, uInvertTone, uOil, uFogNear, uFogFar, uTime, uWindowGlow, uExposure, uContrast, uToneBias;
 uniform vec3 uPalette[16];
 uniform float uSkinTone, uSleeveTone, uSkinPattern;
 uniform vec3 uSkinGlow, uSkinColor, uSleeveColor;
@@ -236,16 +237,21 @@ const FRAG_MAIN = /* glsl */`
       lines = max(lines, vein * 0.35);
     }
 #endif
+  } else if (m == 15) {
+    // clouds: bright puffs, hatched only underneath
+    albedo = 1.08; darkM = 0.0;
   } else if (m == 13) {
     darkM = uSleeveTone; albedo = 1.0 - uSleeveTone * 0.7;
     lines = smoothstep(0.9, 1.0, sin(atan(P.y, P.x) * 9.0 + P.z * 30.0)) * 0.7;
   }
 
   if (m == 12 || m == 13) L = 0.5 + L * 0.55; // first-person fill light on the hand
+  if (m == 15) L = 0.72 + L * 0.42; // clouds are lit from every side
   float tone = L * albedo * (1.0 - darkM * 0.55) + uToneBias;
   tone += (vnoise(P * 0.9 + vSeed * 10.0) - 0.5) * 0.12;
   tone = pow(clamp(tone, 0.0, 1.4), uContrast);
   float fogF = smoothstep(uFogNear, uFogFar, vViewZ);
+  if (m == 15) fogF = smoothstep(uFogFar * 0.8, uFogFar * 3.0, vViewZ) * 0.7;
 
   float d = clamp(1.0 - tone, 0.0, 1.0);
   if (uInvertTone > 0.5) d = clamp(tone * 0.85 - 0.08, 0.0, 1.0);
@@ -259,7 +265,7 @@ const FRAG_MAIN = /* glsl */`
 #endif
   float h = hatchAt(hp, d);
   float wash = floor(d * 3.0 + vnoise(P * 0.7) * 0.8) / 3.0 * 0.75;
-  float ink = mix(h, wash, uWash);
+  float ink = mix(h, wash, uWash) * uHatchMul;
   float lineAmt = lines * (1.0 - fogF * 0.9) * (1.0 - smoothstep(30.0, 140.0, vViewZ) * 0.6);
   vec3 col = mix(uPaper, uInk, clamp(ink, 0.0, 1.0) * uInkStrength);
   col = mix(col, uLineInk, clamp(lineAmt, 0.0, 1.0) * uInkStrength);
@@ -280,6 +286,10 @@ const FRAG_MAIN = /* glsl */`
   if (m == 4) {
     float g = exp(-(uTime - vBirth) * 0.8);
     col = mix(col, uCutColor, clamp(g, 0.0, 1.0) * 0.85) + uCutColor * g * 0.35;
+  }
+  if (m == 15 && vBirth > -1000.0) {
+    float g = exp(-(uTime - vBirth) * 0.5);
+    col = mix(col, uCutColor, clamp(g, 0.0, 1.0) * 0.7);
   }
   if (m == 11) col = mix(col, uRuneColor, glow * (0.65 + 0.35 * sin(uTime * 3.0 + vSeed * 6.0)));
   if (m == 12) col = mix(col, uSkinGlow, glow);
@@ -319,6 +329,7 @@ export function makeSkyMaterial() {
       uSkyTop: { value: new THREE.Vector3(0.93, 0.9, 0.82) }, uSkyHorizon: { value: new THREE.Vector3(0.86, 0.82, 0.74) },
       uSunDir: { value: new THREE.Vector3(0.4, 0.6, 0.3).normalize() }, uCloud: { value: 0.35 }, uSunInk: { value: 1.0 },
       uCloudColor: { value: new THREE.Vector3(0.09, 0.08, 0.07) }, uSunColor: { value: new THREE.Vector3(0.09, 0.08, 0.07) }, uSunFill: { value: 0.0 },
+      uSunAlive: { value: 1 }, uBurst: { value: 0 }, uStars: { value: 0 }, uSunTarget: { value: 0 }, uBurstColor: { value: new THREE.Vector3(1, 0.85, 0.5) },
     },
     vertexShader: /* glsl */`
       varying vec3 vDir;
@@ -330,7 +341,8 @@ export function makeSkyMaterial() {
     fragmentShader: /* glsl */`
       varying vec3 vDir;
       uniform vec3 uPaper, uInk, uSkyTop, uSkyHorizon, uSunDir, uCloudColor, uSunColor;
-      uniform float uTime, uCloud, uSunInk, uSunFill;
+      uniform float uTime, uCloud, uSunInk, uSunFill, uSunAlive, uBurst, uStars, uSunTarget;
+      uniform vec3 uBurstColor;
       float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
         return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
@@ -346,10 +358,32 @@ export function makeSkyMaterial() {
         float streak = smoothstep(0.4, 0.9, n(vec2(cp.x * 0.3, cp.y * 9.0)));
         col = mix(col, uCloudColor, band * uCloud * (0.45 + 0.35 * streak));
         float sd = dot(d, normalize(uSunDir));
+        float ang = acos(clamp(sd, -1.0, 1.0));
+        // stars once the sun is gone
+        if (uStars > 0.0) {
+          vec2 sp = vec2(atan(d.z, d.x) * 120.0, d.y * 240.0);
+          float st = step(0.985, h(floor(sp))) * smoothstep(0.45, 0.1, length(fract(sp) - 0.5));
+          col = mix(col, vec3(0.95), st * uStars * smoothstep(-0.05, 0.2, d.y));
+        }
         float ring = smoothstep(0.9985, 0.9990, sd) - smoothstep(0.9993, 0.9996, sd);
-        col = mix(col, uSunColor, ring * 0.9 * uSunInk);
+        col = mix(col, uSunColor, ring * 0.9 * uSunInk * uSunAlive);
         float sun = smoothstep(0.9988, 0.9993, sd);
-        col = mix(col, mix(uPaper * 1.04, uSunColor, uSunFill), sun * mix(0.5, 1.0, uSunFill));
+        col = mix(col, mix(uPaper * 1.04, uSunColor, uSunFill), sun * mix(0.5, 1.0, uSunFill) * uSunAlive);
+        // aim marker around the sun
+        if (uSunTarget > 0.0) {
+          float tr = smoothstep(0.004, 0.0, abs(ang - 0.075 - 0.01 * sin(uTime * 6.0)));
+          float dash = step(0.5, fract(atan(d.y - uSunDir.y, d.x - uSunDir.x) * 1.9 - uTime));
+          col = mix(col, uBurstColor * 1.1, tr * uSunTarget * (0.5 + 0.5 * dash));
+        }
+        // the sun bursting: expanding shock ring, rays and a fading glare
+        if (uBurst > 0.0 && uBurst < 1.0) {
+          float b = uBurst;
+          float shock = smoothstep(0.03, 0.0, abs(ang - b * 0.9)) * (1.0 - b);
+          float a2 = atan(d.y - uSunDir.y, d.x - uSunDir.x + d.z - uSunDir.z);
+          float rays = pow(max(0.0, sin(a2 * 23.0) * sin(a2 * 7.0 + 1.0)), 6.0) * exp(-ang * 2.5) * (1.0 - b);
+          float glare = exp(-ang / (0.04 + b * 0.5)) * (1.0 - b) * 1.6;
+          col += uBurstColor * (shock * 1.2 + rays + glare);
+        }
         col = mix(col, uInk, smoothstep(0.02, -0.15, d.y) * 0.25);
         gl_FragColor = vec4(col, 0.0);
       }`,

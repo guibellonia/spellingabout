@@ -25,7 +25,7 @@ export const MAP_SKINS = {
       [MAT.PLASTER]: [0.93, 0.84, 0.66], [MAT.STONE]: [0.72, 0.7, 0.66], [MAT.ROOF]: [0.72, 0.32, 0.2], [MAT.WOOD]: [0.5, 0.32, 0.2],
       [MAT.CUT]: [0.82, 0.74, 0.62], [MAT.GROUND]: [0.55, 0.6, 0.36], [MAT.FOLIAGE]: [0.3, 0.5, 0.22], [MAT.BARK]: [0.36, 0.25, 0.17],
       [MAT.BASE]: [0.68, 0.64, 0.58], [MAT.CATHEDRAL]: [0.8, 0.76, 0.68], [MAT.DARK]: [0.25, 0.25, 0.3], [MAT.MONOLITH]: [0.25, 0.2, 0.35],
-      [MAT.SKIN]: [0.92, 0.76, 0.64], [MAT.SLEEVE]: [0.3, 0.2, 0.25], [MAT.WALL]: [0.7, 0.66, 0.6],
+      [MAT.SKIN]: [0.92, 0.76, 0.64], [MAT.SLEEVE]: [0.3, 0.2, 0.25], [MAT.WALL]: [0.7, 0.66, 0.6], [MAT.CLOUD]: [1.0, 0.97, 0.93],
     },
   },
   sumi: {
@@ -64,6 +64,15 @@ export const MAP_SKINS = {
     sky: { top: [0.1, 0.25, 0.46], horizon: [0.14, 0.31, 0.53], cloud: 0.15, cloudColor: [0.86, 0.92, 1.0], sunInk: 1, sunColor: [0.9, 0.95, 1] },
     sun: [1, 1, 1], sunI: 1.4, hemiSky: [1, 1, 1], hemiGround: [0.6, 0.6, 0.7], hemiI: 0.4,
   },
+};
+
+// After the sun is cut: a black world drawn with white edges (blended in over a few seconds).
+export const ECLIPSE = {
+  paper: [0.015, 0.015, 0.02], ink: [0.93, 0.92, 0.88], line: [0.96, 0.95, 0.92], fog: [0.015, 0.015, 0.02],
+  wash: 0, oil: 0, invert: 1, windowGlow: 0.9, exposure: 1.0, contrast: 1.0, toneBias: -0.12, fogNear: 40, fogFar: 340, hatchMul: 0.32,
+  post: { paper: 0.18, splat: 0.0, vignette: 0.7, vig: [0.25, 0.22, 0.3], kuwahara: 0, sat: 1, grade: [1, 1, 1], lineW: 1.5, wobble: 1.1, line: 1 },
+  sky: { top: [0.0, 0.0, 0.005], horizon: [0.04, 0.035, 0.05], cloud: 0.12, cloudColor: [0.8, 0.8, 0.82], sunInk: 0 },
+  sun: [0.55, 0.6, 0.9], sunI: 0.45, hemiSky: [0.4, 0.42, 0.6], hemiGround: [0.12, 0.12, 0.15], hemiI: 0.3,
 };
 
 export const HAND_SKINS = {

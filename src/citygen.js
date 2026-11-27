@@ -275,6 +275,27 @@ export function generateCity(seed, sizeName = 'medium') {
     addB({ kind: 'props', x, y: 0, z, rot: rng.range(0, 6.28), parts: props(rng), sound: 'wood' });
   }
 
+  // ---------------- landmark buildings inside the walls (placed before the houses fill the blocks)
+  const spotInside = (half, tries = 400) => {
+    for (let i = 0; i < tries; i++) {
+      const a = rng.range(0, 6.28), r = rng.range(plazaR + 10, R - 18);
+      const x = Math.cos(a) * r, z = Math.sin(a) * r;
+      const o = obb(x, z, 1, 0, half, half);
+      if (overlaps(o) || !obbStreetClear(o, 0.3) || underAqueduct(o)) continue;
+      return { x, z, y: 0, o };
+    }
+    return null;
+  };
+  // bell towers and a market arcade inside the walls
+  for (let i = 0; i < (sizeName === 'small' ? 1 : sizeName === 'large' ? 3 : 2); i++) {
+    const sp = spotInside(4); if (!sp) continue;
+    occupy(sp.o); addB({ kind: 'campanile', x: sp.x, y: 0, z: sp.z, rot: rng.range(0, 6.28), parts: campanile(rng), sound: 'stone' });
+  }
+  for (let i = 0; i < 3 && buildings.filter((b) => b.kind === 'citytower').length < 6; i++) {
+    const sp = spotInside(4.6); if (!sp) continue;
+    occupy(sp.o); addB({ kind: 'citytower', x: sp.x, y: 0, z: sp.z, rot: rng.range(0, 6), parts: roundTower(rng, 3.6, rng.range(15, 26)), sound: 'stone' });
+  }
+  { const sp = spotInside(7); if (sp) { occupy(sp.o); addB({ kind: 'arcade', x: sp.x, y: 0, z: sp.z, rot: rng.range(0, 6.28), parts: arcade(rng), sound: 'stone' }); } }
   // ---------------- houses along streets
   for (const s of streets) {
     if (s.kind === 'lane' && rng.chance(0.5)) continue;
@@ -336,6 +357,75 @@ export function generateCity(seed, sizeName = 'medium') {
     addB({ kind: 'citytower', x, y: 0, z, rot: rng.range(0, 6), parts: roundTower(rng, 3.8, rng.range(16, 24)), sound: 'stone' });
   }
 
+  // ---------------- more structures
+  const flatEnough = (x, z, half) => {
+    const hs = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, 0]].map(([a, b]) => heightAt(x + a * half, z + b * half));
+    return Math.max(...hs) - Math.min(...hs) < half * 0.35 + 1.2;
+  };
+  const spotOutside = (rMin, rMax, half, high = false, tries = 60) => {
+    let best = null;
+    for (let i = 0; i < tries; i++) {
+      const a = rng.range(0, 6.28), r = rng.range(rMin, rMax);
+      const x = Math.cos(a) * r, z = Math.sin(a) * r;
+      const o = obb(x, z, 1, 0, half, half);
+      if (overlaps(o) || !obbStreetClear(o, 1.0) || !flatEnough(x, z, half)) continue;
+      const h = heightAt(x, z);
+      if (!high) return { x, z, y: h, o };
+      if (!best || h > best.y) best = { x, z, y: h, o };
+    }
+    return best;
+  };
+  // countryside: windmills, farms, watchtowers, a hill castle, standing stones
+  for (let i = 0; i < (sizeName === 'small' ? 3 : 5); i++) {
+    const sp = spotOutside(R + 30, R + 170, 4); if (!sp) continue;
+    occupy(sp.o); addB({ kind: 'windmill', x: sp.x, y: sp.y - 0.3, z: sp.z, rot: rng.range(0, 6.28), parts: windmill(rng), sound: 'wood' });
+  }
+  for (let i = 0; i < (sizeName === 'small' ? 4 : 8); i++) {
+    const sp = spotOutside(R + 25, R + 200, 11); if (!sp) continue;
+    occupy(sp.o);
+    const rot = rng.range(0, 6.28), c = Math.cos(rot), sn = Math.sin(rot);
+    const at = (lx, lz) => [sp.x + lx * c + lz * sn, sp.z - lx * sn + lz * c];
+    const [hx, hz] = at(-7, -3);
+    addB({ kind: 'house', x: hx, y: heightAt(hx, hz) - 0.3, z: hz, rot, parts: house(rng, 2 * BAY, 3 * BAY, { kind: 'timber', floors: rng.int(1, 2), jetty: 0.3, stone: false, roof: 'gable', ridgeAlongZ: true }), sound: 'wood' });
+    const [bx, bz] = at(1, -4);
+    addB({ kind: 'barn', x: bx, y: heightAt(bx, bz) - 0.3, z: bz, rot, parts: barn(rng), sound: 'wood' });
+    for (let k = 0; k < rng.int(2, 4); k++) {
+      const [sx, sz] = at(rng.range(-8, 8), rng.range(5, 9));
+      addB({ kind: 'props', x: sx, y: heightAt(sx, sz) - 0.2, z: sz, rot: 0, parts: haystack(rng), sound: 'wood' });
+    }
+  }
+  for (let i = 0; i < (sizeName === 'small' ? 2 : 4); i++) {
+    const sp = spotOutside(R + 50, R + 210, 3.5, true, 30); if (!sp) continue;
+    occupy(sp.o); addB({ kind: 'watchtower', x: sp.x, y: sp.y - 0.4, z: sp.z, rot: rng.range(0, 6.28), parts: watchtower(rng), sound: 'stone' });
+  }
+  {
+    const sp = spotOutside(R + 110, R + 210, 20, true, 80);
+    if (sp) {
+      occupy(sp.o);
+      const T = 14;
+      const corners = [[-T, -T], [T, -T], [T, T], [-T, T]];
+      corners.forEach(([cx, cz]) => {
+        const x = sp.x + cx, z = sp.z + cz;
+        addB({ kind: 'tower', x, y: heightAt(x, z) - 0.5, z, rot: rng.range(0, 6.28), parts: roundTower(rng, 3.2, rng.range(13, 17)), sound: 'stone' });
+      });
+      for (let k = 0; k < 4; k++) {
+        const [ax, az] = corners[k], [bx, bz] = corners[(k + 1) % 4];
+        const x = sp.x + ax, z = sp.z + az;
+        const dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz);
+        const rot = Math.atan2(-dz / L, dx / L);
+        const mid = [(ax + bx) / 2, (az + bz) / 2];
+        const lz = [Math.sin(rot), Math.cos(rot)];
+        const out = lz[0] * mid[0] + lz[1] * mid[1] > 0 ? 1 : -1;
+        addB({ kind: 'wall', x, y: heightAt(sp.x + mid[0], sp.z + mid[1]) - 0.6, z, rot, parts: wallSegment(rng, 3.25, L - 3.25, out), sound: 'stone' });
+      }
+      addB({ kind: 'keep', x: sp.x, y: heightAt(sp.x, sp.z) - 0.5, z: sp.z, rot: rng.range(0, 6.28), parts: keep(rng), sound: 'stone' });
+    }
+  }
+  for (let i = 0; i < 2; i++) {
+    const sp = spotOutside(R + 40, R + 200, 11); if (!sp) continue;
+    occupy(sp.o); addB({ kind: 'stones', x: sp.x, y: sp.y - 0.5, z: sp.z, rot: rng.range(0, 6.28), parts: stoneCircle(rng), sound: 'stone' });
+  }
+
   // ---------------- countryside: trees and rocks
   const outerMax = R + 230;
   for (let i = 0; i < 900; i++) {
@@ -359,6 +449,13 @@ export function generateCity(seed, sizeName = 'medium') {
     if (overlaps(o) || !obbStreetClear(o, 0.3)) continue;
     occupy(o);
     addB({ kind: 'tree', x, y: 0, z, rot: rng.range(0, 6.28), parts: tree(rng, 0.8), sound: 'wood' });
+  }
+
+  // ---------------- clouds: puffy, cuttable, floating
+  const nClouds = sizeName === 'small' ? 22 : sizeName === 'large' ? 46 : 34;
+  for (let i = 0; i < nClouds; i++) {
+    const a = rng.range(0, 6.28), r = Math.sqrt(rng.range(0, (R + 280) ** 2));
+    addB({ kind: 'cloud', x: Math.cos(a) * r, y: rng.range(95, 175), z: Math.sin(a) * r, rot: rng.range(0, 6.28), parts: cloud(rng), sound: 'cloud' });
   }
 
   const spawnDist = plazaR - 5;
@@ -586,6 +683,118 @@ function cathedral(rng) {
     const y0 = L * lv;
     for (const x of sx) for (const z of sz) P.push(box(x - pole, y0, z - pole, x + pole, y0 + lv - 0.12, z + pole, MAT.WOOD));
     P.push(box(3.0, y0 + lv - 0.12, -3.0, 10.0, y0 + lv, -0.25, MAT.WOOD));
+  }
+  return P;
+}
+
+function rotXY(faces, ang, cx, cy) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const f = (p) => [cx + (p[0] - cx) * c - (p[1] - cy) * s, cy + (p[0] - cx) * s + (p[1] - cy) * c, p[2]];
+  for (const fc of faces) { fc.v = fc.v.map(f); fc.t = (fc.t || fc.v).map(f); }
+  return faces;
+}
+
+function windmill(rng) {
+  const P = [];
+  const lean = rng.range(-0.02, 0.02);
+  const T = [cylinder(0, 0, 3.2, 2.75, 0, 4.6, 12, MAT.PLASTER, MAT.WOOD), cylinder(0, 0, 2.75, 2.3, 4.6, 9.2, 12, MAT.PLASTER, MAT.WOOD),
+    cone(0, 0, 2.8, 9.2, rng.range(2.6, 3.6), 12, MAT.ROOF, MAT.WOOD, 0, rng.range(-0.4, 0.4), rng.range(-0.4, 0.4))];
+  for (const t of T) { deformFaces(t, (p) => [p[0] + lean * p[1], p[1], p[2]]); P.push(t); }
+  const hy = 8.7, hz = 2.75;
+  P.push(box(-0.45, hy - 0.45, hz, 0.45, hy + 0.45, hz + 0.8, MAT.WOOD));
+  const a0 = rng.range(0, Math.PI / 2);
+  for (let k = 0; k < 4; k++) {
+    const b = box(-0.55, hy + 0.7, hz + 0.85, 0.55, hy + 6.8, hz + 1.0, MAT.WOOD);
+    P.push(rotXY(b, a0 + (k * Math.PI) / 2, 0, hy));
+  }
+  return P;
+}
+
+function barn(rng) {
+  const W = 9, D = 7, H = rng.range(3.6, 4.6);
+  const P = [box(0, 0, 0, W, H, D, { side: MAT.WOOD, top: MAT.WOOD, bottom: MAT.WOOD })];
+  P.push(gable(0, -0.4, W, D + 0.4, H, rng.range(3.2, 4.2), MAT.ROOF, MAT.WOOD, rng.range(-0.3, 0.3), rng.range(-0.25, 0.25)));
+  return P;
+}
+
+function haystack(rng) {
+  const r = rng.range(1.1, 1.6), h = rng.range(1.2, 1.8);
+  return [cylinder(0, 0, r, r * 0.95, 0, h, 9, MAT.FOLIAGE, MAT.FOLIAGE), cone(0, 0, r * 1.05, h, r * 1.1, 9, MAT.FOLIAGE, MAT.FOLIAGE, 0, rng.range(-0.2, 0.2), rng.range(-0.2, 0.2))];
+}
+
+function watchtower(rng) {
+  const P = [], s = 2.1, lean = rng.range(-0.02, 0.02);
+  const parts = [box(-s, 0, -s, s, 5, s, MAT.WALL), box(-s, 5, -s, s, 10, s, MAT.STONE), box(-s * 0.95, 10, -s * 0.95, s * 0.95, 14, s * 0.95, MAT.STONE),
+    box(-s - 0.6, 14, -s - 0.6, s + 0.6, 14.4, s + 0.6, MAT.WOOD)];
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) parts.push(box(x * (s + 0.3) - 0.18, 14.4, z * (s + 0.3) - 0.18, x * (s + 0.3) + 0.18, 16.6, z * (s + 0.3) + 0.18, MAT.WOOD));
+  parts.push(pyramid(-s - 0.8, -s - 0.8, s + 0.8, s + 0.8, 16.6, rng.range(2.6, 3.8), MAT.ROOF, rng.range(-0.4, 0.4), rng.range(-0.4, 0.4)));
+  for (const p of parts) { deformFaces(p, (q) => [q[0] + lean * q[1], q[1], q[2] + lean * 0.5 * q[1]]); P.push(p); }
+  return P;
+}
+
+function keep(rng) {
+  const P = [], s = 5;
+  for (let i = 0; i < 3; i++) P.push(box(-s, i * 6, -s, s, (i + 1) * 6, s, i ? MAT.STONE : MAT.WALL));
+  for (let x = -s + 0.2; x < s - 0.6; x += 1.9) for (const z of [-s, s - 0.7]) P.push(box(x, 18, z, x + 0.9, 19.3, z + 0.7, MAT.WALL));
+  for (let z = -s + 0.9; z < s - 1.3; z += 1.9) for (const x of [-s, s - 0.7]) P.push(box(x, 18, z, x + 0.7, 19.3, z + 0.9, MAT.WALL));
+  P.push(pyramid(-2.2, -2.2, 2.2, 2.2, 18, rng.range(4, 6), MAT.ROOF));
+  return P;
+}
+
+function stoneCircle(rng) {
+  const P = [], n = rng.int(9, 13), R = rng.range(7, 10);
+  for (let k = 0; k < n; k++) {
+    if (rng.chance(0.12)) continue;
+    const a = (k / n) * Math.PI * 2;
+    const h = rng.range(2.6, 4.4), w = rng.range(0.9, 1.4), t = rng.range(0.6, 0.9);
+    const st = box(-w / 2, 0, -t / 2, w / 2, h, t / 2, MAT.STONE);
+    const lean = rng.range(-0.08, 0.08);
+    deformFaces(st, (p) => [p[0] + lean * p[1], p[1], p[2]]);
+    const c = Math.cos(a), sn = Math.sin(a);
+    for (const f of st) { const m = (p) => [Math.cos(a) * R + p[0] * -sn - p[2] * c, p[1], Math.sin(a) * R + p[0] * c - p[2] * sn]; f.v = f.v.map(m); f.t = f.t.map(m); }
+    P.push(st);
+  }
+  P.push(box(-1.3, 0, -0.8, 1.3, 1.0, 0.8, MAT.STONE));
+  return P;
+}
+
+function campanile(rng) {
+  const P = [], s = 2.5, lean = rng.range(-0.012, 0.012);
+  const levels = rng.int(4, 6);
+  const parts = [];
+  for (let i = 0; i < levels; i++) parts.push(box(-s, i * 5, -s, s, (i + 1) * 5, s, i ? MAT.STONE : MAT.BASE));
+  const top = levels * 5;
+  for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) parts.push(box(x > 0 ? s - 0.8 : -s, top, z > 0 ? s - 0.8 : -s, x > 0 ? s : -s + 0.8, top + 3.6, z > 0 ? s : -s + 0.8, MAT.WALL));
+  parts.push(box(-s - 0.2, top + 3.6, -s - 0.2, s + 0.2, top + 4.3, s + 0.2, MAT.WALL));
+  parts.push(pyramid(-s - 0.2, -s - 0.2, s + 0.2, s + 0.2, top + 4.3, rng.range(6, 10), MAT.ROOF, rng.range(-0.5, 0.5), rng.range(-0.5, 0.5)));
+  for (const p of parts) { deformFaces(p, (q) => [q[0] + lean * q[1], q[1], q[2]]); P.push(p); }
+  return P;
+}
+
+function arcade(rng) {
+  const P = [], W = 12, D = 7, H = 4;
+  for (let x = -W / 2; x <= W / 2 + 0.01; x += W / 4) for (const z of [-D / 2, D / 2 - 0.7]) P.push(box(x - 0.35, 0, z, x + 0.35, H, z + 0.7, MAT.STONE));
+  P.push(box(-W / 2 - 0.5, H, -D / 2 - 0.3, W / 2 + 0.5, H + 0.6, D / 2 + 0.3, MAT.WOOD));
+  P.push(gable(-W / 2 - 0.5, -D / 2 - 0.3, W / 2 + 0.5, D / 2 + 0.3, H + 0.6, 3.2, MAT.ROOF, MAT.PLASTER, 0, rng.range(-0.2, 0.2)));
+  // swap the roof so its ridge runs along the long side
+  P[P.length - 1] = swapXZ(gable(-D / 2 - 0.3, -W / 2 - 0.5, D / 2 + 0.3, W / 2 + 0.5, H + 0.6, 3.0, MAT.ROOF, MAT.PLASTER, 0, rng.range(-0.2, 0.2)));
+  return P;
+}
+
+function cloud(rng) {
+  const P = [];
+  const n = rng.int(3, 7), L = rng.range(22, 58);
+  for (let k = 0; k < n; k++) {
+    const u = n > 1 ? k / (n - 1) - 0.5 : 0;
+    const cx = u * L + rng.range(-3, 3), cz = rng.range(-7, 7);
+    const rx = rng.range(7, 13), rz = rng.range(6, 11), ry = rng.range(4.5, 9) * (1.1 - Math.abs(u));
+    const pts = [];
+    for (let i = 0; i < 26; i++) {
+      const th = rng.range(0, 6.28), ph = Math.acos(rng.range(-1, 1));
+      const y = Math.cos(ph) * ry;
+      pts.push([cx + Math.sin(ph) * Math.cos(th) * rx, Math.max(0, y) + rng.range(-0.3, 0.3) * (y > 0 ? 1 : 0), cz + Math.sin(ph) * Math.sin(th) * rz]);
+    }
+    P.push(hullFromPoints(pts, MAT.CLOUD));
   }
   return P;
 }

@@ -10,7 +10,13 @@ each frame becomes a silhouette (region) plus a luminance map. The game re-inks 
 (outline, hatching, inner lines from the luminance, a little of the original blended back) and makes
 the lines boil like a re-traced cartoon (cloveric/claude-drawing-skill, lib/cartoon.py `boil`).
 
-Atlas (greyscale + alpha PNG): L = luminance of the drawing, A = silhouette. Frames are upscaled 4x
+Each frame is then *traced*: pencil grain is removed (bilateral filter), pen lines are found with XDoG,
+thinned to their skeleton and redrawn as clean pen strokes whose weight follows the original line
+darkness; the silhouette is traced as a smoothed contour. Frames whose arm enters from the left are
+mirrored so every frame shows the same right hand coming in from the bottom-right corner.
+
+Atlas (RGBA PNG): R = traced ink, G = smoothed tone (for hatching / wash), B = original drawing
+(blended back faintly), A = silhouette. Frames are upscaled 4x
 with EDSR super-resolution when the model is given (--sr EDSR_x4.pb, from
 https://github.com/Saafke/EDSR_Tensorflow/tree/master/models, needs opencv-contrib-python 4.x),
 otherwise with Lanczos.
@@ -40,16 +46,18 @@ B = {
 CLIPS = {
  'idle': [11, 12, 0, 1, 2, 3, 4, 5],
  'walk': [18, 13, 19, 20, 21, 22, 23],
- 'run': [24, 14, 15, 16, 25, 17],
  'draw': [26, 36],
  'open': [7], 'relaxed': ['relaxed'], 'pinch': [8], 'point': [9], 'fist': [10],
  'reach': [59, 60], 'claw': [61], 'charge': [37],
  'interact': [77, 63, 64, 65],
  'push': [78, 66, 67],
  'pull': [69, 70],
- 'cancel': [73, 74, 76],
+ 'cancel': [73, 74],
  'raise': [81, 82, 83, 84],
 }
+# clips drawn with the arm coming in from the left in the sheet: mirrored so every frame is the
+# same right hand entering from the bottom-right (checked by eye on the sheet)
+MIRROR = {'walk', 'draw', 'reach', 'claw', 'charge', 'interact', 'push', 'pull', 'cancel', 'raise'}
 UP = 4  # offline upscale factor
 SR = None
 
@@ -90,6 +98,28 @@ def dilate(m):
     o = m.copy(); o[1:] |= m[:-1]; o[:-1] |= m[1:]; o[:, 1:] |= m[:, :-1]; o[:, :-1] |= m[:, 1:]; return o
 
 
+def hand_only(lum, fg, rgb):
+    """Drop smoke, motion smears and glow halos, keep only the hand.
+    The hand is a sharp pencil drawing (lots of fine detail); smears and smoke are blurry grey,
+    glows are coloured. Pale smooth skin is kept by its brightness."""
+    import cv2
+    g = lum.astype(np.float32)
+    hp = np.abs(g - cv2.GaussianBlur(g, (0, 0), 1.0))
+    energy = cv2.GaussianBlur(hp, (0, 0), 1.6)
+    sat = rgb.max(-1) - rgb.min(-1)
+    yy = np.arange(g.shape[0])[:, None] / g.shape[0]
+    drop = fg & (((energy < 8) & (g < 222) & (yy < 0.72)) | (sat > 28))
+    keep = fg & ~drop
+    keep = cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats(keep.astype(np.uint8), connectivity=4)
+    if n <= 1: return fg
+    keep = lab == (1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA])))
+    keep = cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
+    border = np.zeros_like(fg); border[0] = border[-1] = True; border[:, 0] = border[:, -1] = True
+    holes = ~neighbours_fill(border & ~keep, ~keep) & ~keep
+    return (keep | holes) & fg
+
+
 def cut(sheet, box):
     x0, y0, x1, y1 = box
     rgb = sheet[y0:y1, x0:x1].astype(np.float32)
@@ -104,9 +134,50 @@ def cut(sheet, box):
     fg = lab == keep
     # tidy: close tiny notches
     fg = erode(dilate(fg)) | fg
+    fg = hand_only(lum, fg, rgb)
     L = np.where(fg, lum / 255.0, 1.0)
     L = np.where((sat > 55) & fg, np.minimum(L, 0.85), L)  # tame any leftover glow inside
     return L, fg.astype(np.float32)
+
+
+def trace(L4, A4):
+    """redraw the frame as pen strokes: returns (ink 0..1, tone 0..1, cleaned original 0..1)"""
+    import cv2
+    L8 = (np.clip(L4, 0, 1) * 255).astype(np.uint8)
+    den = cv2.bilateralFilter(L8, 7, 30, 4).astype(np.float32) / 255
+    g1 = cv2.GaussianBlur(den, (0, 0), 1.1); g2 = cv2.GaussianBlur(den, (0, 0), 2.0)
+    D = g1 - 0.985 * g2
+    soft = np.clip((-D - 0.003) / 0.02, 0, 1)
+    dark = cv2.GaussianBlur(den, (0, 0), 2.5) < 0.2
+    m = ((soft > 0.5) | dark) & (A4 > 0.5)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+    keep = np.zeros(n, bool); keep[1:] = st[1:, cv2.CC_STAT_AREA] >= 22
+    m = keep[lab]
+    sk = cv2.ximgproc.thinning(m.astype(np.uint8) * 255) > 0
+    weight = 1.0 - g1
+    out = np.zeros(L4.shape, np.uint8)
+    for y, x in zip(*np.nonzero(sk)):
+        r = 0.8 + 1.7 * np.clip((weight[y, x] - 0.3) / 0.5, 0, 1)
+        cv2.circle(out, (int(x), int(y)), int(round(r)), 255, -1, lineType=cv2.LINE_AA)
+    out = np.maximum(out, (dark & (A4 > 0.5)).astype(np.uint8) * 255)
+    cs, _ = cv2.findContours((A4 > 0.5).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    for c in cs:
+        c = c[:, 0, :].astype(np.float32)
+        k = 5
+        sm = np.stack([np.convolve(np.r_[c[-k:, i], c[:, i], c[:k, i]], np.ones(2 * k + 1) / (2 * k + 1), 'valid') for i in (0, 1)], 1)
+        cv2.polylines(out, [np.round(sm * 4).astype(np.int32)], True, 255, 7, cv2.LINE_AA, shift=2)
+    tone = cv2.GaussianBlur(den, (0, 0), 3.5)
+    return out.astype(np.float32) / 255, tone, den
+
+
+def arm_from_left(A):
+    """does the sleeve leave the frame on the left side (or bottom-left)?"""
+    h, w = A.shape
+    m = 3
+    left = A[:, :m].sum(); right = A[:, -m:].sum()
+    bottom = np.nonzero(A[-m:].max(0) > 0.5)[0]
+    bx = bottom.mean() / w if len(bottom) else 0.5
+    return left > right + 2 or (left == right and bx < 0.42)
 
 
 def main(src, out):
@@ -118,6 +189,8 @@ def main(src, out):
     for clip, ids in CLIPS.items():
         for k, fid in enumerate(ids):
             L, A = cut(sheet, B[fid])
+            mirrored = clip in MIRROR
+            if mirrored: L, A = L[:, ::-1].copy(), A[:, ::-1].copy()
             h, w = L.shape
             if SR is not None:
                 g = (L * 255).astype(np.uint8)
@@ -125,8 +198,9 @@ def main(src, out):
                 Li = Image.fromarray(up.mean(-1).clip(0, 255).astype(np.uint8))
             else:
                 Li = Image.fromarray((L * 255).astype(np.uint8)).resize((w * UP, h * UP), Image.LANCZOS)
-            Ai = Image.fromarray((A * 255).astype(np.uint8)).resize((w * UP, h * UP), Image.LANCZOS).filter(ImageFilter.GaussianBlur(0.6))
+            Ai = Image.fromarray((A * 255).astype(np.uint8)).resize((w * UP, h * UP), Image.LANCZOS).filter(ImageFilter.GaussianBlur(1.2))
             a = np.asarray(Ai) / 255.0
+            ink, tone, orig = trace(np.asarray(Li).astype(np.float32) / 255, a)
             ys, xs = np.nonzero(a > 0.5)
             pts = np.stack([xs, ys], 1).astype(np.float32)
             W2, H2 = w * UP, h * UP
@@ -146,7 +220,9 @@ def main(src, out):
                 'ry': round(float(np.min(np.nonzero(a[:, -1] > 0.5)[0]) / H2) if (a[:, -1] > 0.5).any() else 1.0, 4),
             }
             cx, cy = float(xs.mean()) / W2, float(ys.mean()) / H2
-            frames.append(dict(clip=clip, i=k, src=fid, L=np.asarray(Li), A=np.asarray(Ai), w=W2, h=H2, tips=tips, exits=exits, c=[round(cx, 4), round(cy, 4)]))
+            to8 = lambda v: (np.clip(v, 0, 1) * 255).astype(np.uint8)
+            frames.append(dict(clip=clip, i=k, src=fid, R=to8(ink), G=to8(tone), Bc=to8(orig), A=np.asarray(Ai), w=W2, h=H2,
+                               tips=tips, exits=exits, c=[round(cx, 4), round(cy, 4)], mirrored=mirrored))
     # pack rows (simple shelf packing)
     maxw = 2048
     x = y = rowh = 0
@@ -157,16 +233,19 @@ def main(src, out):
     H = y + rowh
     atlas = np.zeros((H, maxw, 4), np.uint8)
     for f in frames:
-        for ch in range(3): atlas[f['y']:f['y'] + f['h'], f['x']:f['x'] + f['w'], ch] = f['L']
-        atlas[f['y']:f['y'] + f['h'], f['x']:f['x'] + f['w'], 3] = f['A']
-    Image.fromarray(atlas[..., [0, 3]], 'LA').save(os.path.join(out, 'hand_atlas.png'), optimize=True)
+        sl = (slice(f['y'], f['y'] + f['h']), slice(f['x'], f['x'] + f['w']))
+        atlas[sl + (0,)] = f['R']; atlas[sl + (1,)] = f['G']; atlas[sl + (2,)] = f['Bc']; atlas[sl + (3,)] = f['A']
+    Image.fromarray(atlas, 'RGBA').save(os.path.join(out, 'hand_atlas.png'), optimize=True)
     meta = {'size': [maxw, H], 'up': UP, 'clips': {}}
     for f in frames:
-        meta['clips'].setdefault(f['clip'], []).append({k: f[k] for k in ('x', 'y', 'w', 'h', 'tips', 'exits', 'c', 'src')})
+        meta['clips'].setdefault(f['clip'], []).append({k: f[k] for k in ('x', 'y', 'w', 'h', 'tips', 'exits', 'c', 'src', 'mirrored')})
     json.dump(meta, open(os.path.join(out, 'hand.json'), 'w'), indent=1, default=str)
-    # preview on paper
-    prev = Image.new('RGB', (maxw, H), (236, 228, 208))
-    rgb = Image.fromarray(atlas[..., :3]); prev.paste(rgb, (0, 0), Image.fromarray(atlas[..., 3]))
+    # preview on paper: traced ink + mid-tone wash
+    ink = atlas[..., 0] / 255.0; tone = atlas[..., 1] / 255.0
+    v = np.maximum(ink, np.clip((0.78 - tone) / 0.4, 0, 1) * 0.3)
+    rgb = (np.array([236, 228, 208]) * (1 - v[..., None]) + np.array([24, 20, 18]) * v[..., None]).astype(np.uint8)
+    prev = Image.new('RGB', (maxw, H), (200, 194, 180))
+    prev.paste(Image.fromarray(rgb), (0, 0), Image.fromarray(atlas[..., 3]))
     return prev, frames
 
 

@@ -9,7 +9,8 @@ import { RNG } from './rng.js';
 
 const CHUNK = 36;
 const MAX_DYNAMIC = 1300;
-const DENSITY = { stone: 2.3, wood: 0.9, foliage: 0.35 };
+const DENSITY = { stone: 2.3, wood: 0.9, foliage: 0.35, cloud: 0.05 };
+const NO_CONTACT = 0x00020000; // clouds: member of group 2, collide with nothing (rays still hit them)
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 
 export async function initPhysics() { await RAPIER.init(); }
@@ -102,6 +103,7 @@ export class World {
 
   // ------------------------------------------------------------ pieces
   kindOf(faces, building) {
+    if (faces.some((f) => f.m === MAT.CLOUD)) return 'cloud';
     if (faces.some((f) => f.m === MAT.FOLIAGE)) return 'foliage';
     if (faces.some((f) => f.m === MAT.MONOLITH)) return 'stone';
     return building?.sound === 'wood' && !faces.some((f) => f.m === MAT.BASE || f.m === MAT.WALL) ? 'wood' : 'stone';
@@ -128,6 +130,7 @@ export class World {
     let cd = vol > 2e-3 && pts.length >= 12 ? RAPIER.ColliderDesc.convexHull(pts) : null;
     if (!cd) cd = RAPIER.ColliderDesc.ball(Math.max(0.05, Math.cbrt(vol) * 0.5));
     cd.setDensity(DENSITY[p.kind] ?? 1.5).setFriction(0.85).setRestitution(0.05);
+    if (p.kind === 'cloud') cd.setCollisionGroups(NO_CONTACT);
     p.collider = this.physics.createCollider(cd, p.body);
     this.byCollider.set(p.collider.handle, p);
     this.pieces.add(p);
@@ -136,6 +139,7 @@ export class World {
       this.makeMesh(p);
       p.dynamic = true;
       this.dynamic.add(p);
+      if (p.kind === 'cloud') { p.body.setGravityScale(0, true); p.body.setLinearDamping(0.25); p.body.setAngularDamping(0.4); }
       if (vel) p.body.setLinvel(vel, true);
       if (angvel) p.body.setAngvel(angvel, true);
     } else {
@@ -156,7 +160,7 @@ export class World {
   }
 
   addToChunk(p, pos) {
-    const key = `${Math.floor(pos.x / CHUNK)},${Math.floor(pos.z / CHUNK)}`;
+    const key = `${p.kind === 'cloud' ? 'c:' : ''}${Math.floor(pos.x / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))},${Math.floor(pos.z / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))}`;
     let c = this.chunks.get(key);
     if (!c) { c = { key, pieces: new Set(), mesh: null, dirty: true }; this.chunks.set(key, c); }
     c.pieces.add(p);
@@ -205,7 +209,7 @@ export class World {
     geo.setAttribute('aObjN', new THREE.BufferAttribute(lnor, 3));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, this.staticMaterial || this.material);
-    mesh.castShadow = true; mesh.receiveShadow = true;
+    mesh.castShadow = !c.key.startsWith('c:'); mesh.receiveShadow = !c.key.startsWith('c:');
     this.scene.add(mesh);
     c.mesh = mesh;
   }
@@ -235,7 +239,8 @@ export class World {
     if (p.dynamic || p.dead) return;
     this.removeFromChunk(p);
     p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
-    p.body.setGravityScale(1, true);
+    p.body.setGravityScale(p.kind === 'cloud' ? 0 : 1, true);
+    if (p.kind === 'cloud') { p.body.setLinearDamping(0.25); p.body.setAngularDamping(0.4); }
     p.dynamic = true;
     this.makeMesh(p);
     this.dynamic.add(p);
@@ -363,7 +368,7 @@ export class World {
     });
     child.kind = p.kind;
     child.floatUntil = p.floatUntil;
-    if (p.floatUntil > this.time) { child.body.setGravityScale(0, true); child.body.setLinearDamping(0.9); child.body.setAngularDamping(0.6); }
+    if (p.floatUntil > this.time || p.kind === 'cloud') { child.body.setGravityScale(0, true); child.body.setLinearDamping(p.kind === 'cloud' ? 0.25 : 0.9); child.body.setAngularDamping(0.6); }
     return child;
   }
 
@@ -374,7 +379,7 @@ export class World {
     const qi = _q.set(r.x, r.y, r.z, r.w).invert();
     const nl = _v.copy(n).applyQuaternion(qi);
     const dl = d - (n.x * t.x + n.y * t.y + n.z * t.z);
-    const res = sliceFaces(p.faces, [nl.x, nl.y, nl.z], dl, birth);
+    const res = sliceFaces(p.faces, [nl.x, nl.y, nl.z], dl, birth, p.kind === 'cloud' ? MAT.CLOUD : MAT.CUT);
     if (!res) return null;
     if (p.building && !p.building.active) this.activate(p);
     const a = this.childFrom(p, res[0], birth);
@@ -388,7 +393,7 @@ export class World {
     const t = p.body.translation(), r = p.body.rotation();
     const qi = _q.set(r.x, r.y, r.z, r.w).invert();
     const fl = focusWorld ? _v.copy(focusWorld).sub(_v2.set(t.x, t.y, t.z)).applyQuaternion(qi) : null;
-    const parts = fractureFaces(p.faces, count, this.rng, birth, fl ? [fl.x, fl.y, fl.z] : null);
+    const parts = fractureFaces(p.faces, count, this.rng, birth, fl ? [fl.x, fl.y, fl.z] : null, p.kind === 'cloud' ? MAT.CLOUD : MAT.CUT);
     if (parts.length < 2) { this.activate(p); return [p]; }
     if (p.building && !p.building.active) this.activate(p);
     const kids = [];
@@ -434,7 +439,7 @@ export class World {
         p.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
         p.body.setTranslation(p.home.p, true);
         p.body.setRotation(p.home.q, true);
-        p.body.setLinearDamping(0.05); p.body.setAngularDamping(0.15); p.body.setGravityScale(1, true);
+        p.body.setLinearDamping(0.05); p.body.setAngularDamping(0.15); p.body.setGravityScale(p.kind === 'cloud' ? 0 : 1, true);
         if (p.mesh) { this.scene.remove(p.mesh); p.mesh = null; }
         p.dynamic = false;
         this.dynamic.delete(p);
@@ -468,7 +473,8 @@ export class World {
       const b = p.body;
       if (p.floatUntil && now > p.floatUntil) {
         p.floatUntil = 0;
-        b.setGravityScale(1, true); b.setLinearDamping(0.05); b.setAngularDamping(0.15);
+        if (p.kind === 'cloud') { b.setLinearDamping(0.25); b.setAngularDamping(0.4); }
+        else { b.setGravityScale(1, true); b.setLinearDamping(0.05); b.setAngularDamping(0.15); }
       }
       if (b.isSleeping()) continue;
       const t = b.translation(), r = b.rotation();
@@ -478,7 +484,7 @@ export class World {
       const dvx = v.x - p.prevVel.x, dvy = v.y - p.prevVel.y, dvz = v.z - p.prevVel.z;
       const dvl = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
       p.prevVel.set(v.x, v.y, v.z);
-      if (dvl > 3.2 && now - p.kicked > 0.12 && now - p.lastSound > 0.22 && this.onImpact) {
+      if (p.kind !== 'cloud' && dvl > 3.2 && now - p.kicked > 0.12 && now - p.lastSound > 0.22 && this.onImpact) {
         p.lastSound = now;
         this.onImpact(p, dvl, _v.set(t.x, t.y, t.z));
       }

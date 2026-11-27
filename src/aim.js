@@ -153,6 +153,7 @@ export class Aim {
     this.active = false;
     this.group.visible = false;
     this.g.post.u.uAim.value = 0;
+    this.g.sky.material.uniforms.uSunTarget.value = 0;
     this.g.ui.aimHint(null);
     this.g.audio.setMuffle(0);
   }
@@ -217,7 +218,8 @@ export class Aim {
     }
     const label = this.spell === 'cut' ? `${Math.round(((this.angle * 180) / Math.PI) % 180)}°`
       : ADJUST_SIZE.has(this.spell) ? `tamanho ${Math.round(this.size * 100)}` : '';
-    g.ui.aimHint(SPELLS[this.spell].name, label, this.preview?.pieces.length || 0, this.spell === 'cut' || ADJUST_SIZE.has(this.spell));
+    g.sky.material.uniforms.uSunTarget.value = this.preview?.sun ? this.slow : 0;
+    g.ui.aimHint(SPELLS[this.spell].name, (this.preview?.sun ? '☀ o Sol! · ' : '') + label, this.preview?.pieces.length || 0, this.spell === 'cut' || ADJUST_SIZE.has(this.spell));
   }
 
   rebuild() {

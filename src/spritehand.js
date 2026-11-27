@@ -15,11 +15,11 @@ const HAND_H = 0.44; // REF_H maps to this fraction of the screen height
 
 // gesture (pose, place) -> clip: [[clipName, frameIndex, seconds], ...]
 const GESTURES = {
-  slash: [['cancel', 0, 0.05], ['cancel', 1, 0.07], ['cancel', 2, 0.16], ['reach', 1, 0.15]],
+  slash: [['reach', 1, 0.06], ['cancel', 0, 0.22], ['reach', 0, 0.12]],
   push: [['push', 0, 0.05], ['push', 1, 0.07], ['push', 2, 0.35]],
   open: [['interact', 2, 0.08], ['interact', 3, 0.35]],
   raise: [['raise', 0, 0.06], ['raise', 1, 0.06], ['raise', 2, 0.08], ['raise', 3, 0.45]],
-  claw: [['pull', 0, 0.12], ['pull', 1, 0.5]],
+  claw: [['pull', 0, 0.6]],
   fist: [['fist', 0, 0.5]],
   pinch: [['pinch', 0, 0.7]],
   snap: [['pinch', 0, 0.16], ['open', 0, 0.4]],
@@ -59,10 +59,10 @@ export class SpriteHand {
     };
     this.material = new THREE.ShaderMaterial({
       uniforms: this.u, vertexShader: VERT, fragmentShader: FRAG,
-      depthTest: false, depthWrite: false, transparent: true,
-      blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
-      blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      // opaque: writes the nearest depth and a constant outline id, so the scene's ink outlines
+      // never show through the hand and the post pass draws a contour around it instead
+      depthTest: true, depthFunc: THREE.AlwaysDepth, depthWrite: true, transparent: false,
+      blending: THREE.NoBlending,
     });
     this.scene = new THREE.Scene();
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
@@ -122,6 +122,7 @@ export class SpriteHand {
     else if (pose === 'fist') key = 'fist';
     const seq = GESTURES[key] || GESTURES.open;
     this.override = { seq, t0: this.time };
+    if (key === 'slash') this.swing = this.time;
     this.kick = Math.max(this.kick, Math.abs(kick));
     this.pull = kick < 0;
   }
@@ -154,7 +155,7 @@ export class SpriteHand {
       } else if (this.mode === 'hold') {
         f = this.frame('reach', Math.floor(this.time * 7));
       } else if (moving > 0.3 && grounded) {
-        f = sprint ? this.frame('run', Math.floor(this.time * 12)) : this.frame('walk', Math.floor(this.time * 9));
+        f = this.frame('walk', Math.floor(this.time * (sprint ? 14 : 9)));
       } else {
         f = this.frame('idle', Math.floor(this.time * 6));
       }
@@ -179,6 +180,17 @@ export class SpriteHand {
     this.pos.x = damp(this.pos.x, px, target ? 30 : 14, dt) + (Math.random() - 0.5) * sh;
     this.pos.y = damp(this.pos.y, py, target ? 30 : 14, dt) + (Math.random() - 0.5) * sh;
     this.rot = damp(this.rot, rot, 10, dt);
+    // slash: the whole drawing swings from upper right to lower left
+    if (this.swing !== undefined) {
+      const k = (this.time - this.swing) / 0.34;
+      if (k >= 1) this.swing = undefined;
+      else {
+        const e = 1 - Math.pow(1 - k, 3);
+        this.rot += -0.55 + e * 1.0;
+        this.pos.x += (0.08 - e * 0.2) * (1 - k * 0.6) * dt * 12;
+        this.pos.y += (-0.1 + e * 0.16) * (1 - k * 0.6) * dt * 12;
+      }
+    }
     const U = this.u;
     U.uFrame.value.set(f.x, f.y, f.w, f.h);
     U.uSize.value.set(wPx, hPx);
@@ -218,7 +230,7 @@ export class SpriteHand {
   }
 }
 
-const VERT = 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }';
+const VERT = 'void main(){ gl_Position = vec4(position.xy, -0.999, 1.0); }';
 
 const FRAG = /* glsl */`
 uniform sampler2D tAtlas, tHatchA, tHatchB;
@@ -274,34 +286,28 @@ void main() {
   if (ok < 0.5) discard;
   bool ext = any(notEqual(suv, uv));
   vec4 s = tap(suv);
-  float a = smoothstep(0.38, 0.62, s.a);
-  if (a < 0.01) discard;
-
-  // the drawing itself, lightly sharpened, mapped onto the page's paper and ink
-  vec2 sp = 1.0 / uFrame.zw;            // one atlas pixel in uv
-  float L0 = s.r;
-  float bl = 0.0;
-  for (int i = 0; i < 6; i++) {
-    float an = float(i) * 1.0472;
-    bl += tap(suv + vec2(cos(an), sin(an)) * sp * 2.2).r;
-  }
-  bl /= 6.0;
-  float Ls = clamp(L0 + (L0 - bl) * 1.1, 0.0, 1.0);
+  if (s.a < 0.5) discard;
+  // traced pen lines (R), smoothed tone (G), original drawing (B)
   float wob = n2(px / 7.0 + uBoil * 5.1);
-  float ax = tap(suv + vec2(sp.x * 3.0, 0.0)).a - tap(suv - vec2(sp.x * 3.0, 0.0)).a;
-  float ay = tap(suv + vec2(0.0, sp.y * 3.0)).a - tap(suv - vec2(0.0, sp.y * 3.0)).a;
-  float sil = smoothstep(0.35, 0.8, length(vec2(ax, ay))) * (0.55 + 0.35 * wob);
-  float tone = smoothstep(0.06, 0.93, Ls) * (1.0 - uSkinTone * 0.6);
-  if (ext) tone *= 0.9;
-  vec3 col = mix(uInk, uPaper, tone);
-  col = mix(col, uInk, sil);
-  float L = Ls;
+  float lineW = 0.5 + (wob - 0.5) * 0.12;
+  float line = smoothstep(lineW - 0.14, lineW + 0.14, s.r);
+  float tone = s.g * (1.0 - uSkinTone * 0.6);
+  if (ext) tone *= 0.85;
+  float wash = clamp((0.8 - tone) / 0.42, 0.0, 1.0) * 0.3;
+  float d = clamp((0.62 - tone) / 0.5, 0.0, 1.0);
+  vec2 hp = px / (uRes.y * 0.22) + vec2(uBoil * 0.011, 0.0);
+  float hatch = tam(hp, d) * 0.75;
+  float ink = max(max(line, hatch), wash);
+  vec3 col = mix(uPaper, uInk, clamp(ink, 0.0, 1.0));
+  // a little of the original drawing keeps knuckles and creases (huashu: blend the frame back)
+  col = mix(col, mix(uInk, uPaper, smoothstep(0.08, 0.95, s.b)), 0.2);
+  float L = tone;
   // skin glow patterns (embers / runes) ride on the drawing's own lines
   if (uSkinPattern > 0.5 && uSkinPattern < 2.5) {
     float g = smoothstep(0.35, 0.15, L) * step(0.55, n2(px / 14.0 + uBoil * 0.2)) * (uSkinPattern < 1.5 ? 1.0 : 0.7);
     col = mix(col, uSkinGlow, g * 0.85);
   }
   col = mix(col, uFlashColor, uFlash * (1.0 - L) * 0.6);
-  gl_FragColor = vec4(col * a, a);
+  gl_FragColor = vec4(col, 7.5);
 }
 `;
