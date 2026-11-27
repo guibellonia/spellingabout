@@ -46,6 +46,7 @@ export class Post {
     const W = Math.floor(w * pr), H = Math.floor(h * pr);
     this.rt.setSize(W, H);
     this.u.uRes.value.set(W, H);
+    this.overlay?.setSize(W, H);
   }
 
   render(scene, vfxScene, camera) {
@@ -57,6 +58,7 @@ export class Post {
     r.render(scene, camera);
     r.autoClear = false;
     r.render(vfxScene, camera);
+    if (this.overlay?.ready) r.render(this.overlay.scene, this.overlay.ortho);
     r.autoClear = true;
     r.setRenderTarget(null);
     this.quad.render(r);

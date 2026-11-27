@@ -19,7 +19,7 @@ Abra o endereço que o Vite mostrar. `npm run build` gera a versão estática em
 | WASD / Shift / Espaço | andar / correr / pular |
 | F ou Espaço×2 | voar (Espaço sobe, C desce) |
 | G (segurar) | grimório: câmera lenta, desenhe com o botão esquerdo ou escolha um gesto e solte G |
-| Clique | relança o feitiço selecionado |
+| Segurar o clique | mirar em câmera lenta: prévia dos alvos, Q/E ou roda giram o corte (ou mudam o tamanho do buraco negro / monólito), botão direito cancela, soltar lança |
 | 1–0 / roda do mouse | escolher feitiço |
 | R | rebobinar (tudo volta ao lugar) |
 | N | novo mundo · Esc: menu (skins, mundo, grimório, ajustes) |
@@ -45,12 +45,17 @@ Gestos da roda: Empurrar, Apontar, Estalar, Dobrar, Punho (impacto sísmico), Er
 
 - `src/convex.js`: toda peça destrutível é um poliedro convexo; o corte é um corte exato por plano (com tampa), a fratura são cortes aleatórios.
 - `src/world.js`: física Rapier, peças estáticas mescladas por chunk (poucos draw calls), ativação de prédios, flutuação, rebobinar.
-- `src/citygen.js`: cidade procedural por semente (ruas radiais e anéis, casas enxaimel, muralha, portões, catedral com andaimes, aqueduto, árvores).
+- `src/citygen.js`: cidade procedural por semente, com casas, torres e muralhas tortas (inclinação e torção por andar; as fachadas desenhadas acompanham) (ruas radiais e anéis, casas enxaimel, muralha, portões, catedral com andaimes, aqueduto, árvores).
 - `src/materials.js` + `src/post.js`: luz do three.js redesenhada como hachura em camadas, fachadas, papel, contorno de tinta com "line boil", impact frame, lente do buraco negro, filtro Kuwahara no estilo óleo.
-- `src/hand.js`: mão 3D articulada procedural com poses; no grimório a ponta do indicador segue o pincel.
+- `src/spritehand.js`: mão em primeira pessoa feita dos quadros da folha de sprites desenhada (`assets-src/fps_hands_sheet.webp`), recortados por `tools/build_hand_frames.py` (ampliação EDSR 4×). O shader mapeia o desenho para papel/tinta do estilo atual, prolonga a manga até a borda da tela e faz as linhas "ferverem" a 12 fps. Pipeline inspirado em [huashu-art-motion](https://github.com/alchaincyf/huashu-art-motion) (quadro como região, 12 fps) e [claude-drawing-skill](https://github.com/cloveric/claude-drawing-skill) (boil do cartoon).
+- `src/aim.js`: mira segurando o clique (câmera lenta + marcadores).
 - `src/recognizer.js`: reconhecimento de formas de um traço.
 - `src/spells.js`, `src/vfx.js`, `src/audio.js`: feitiços, partículas e áudio posicional.
 
 ## Sons
 
 Todos os sons em `public/sfx` foram montados em camadas a partir de gravações reais em domínio público (CC0) do freesound.org. Lista em `public/sfx/CREDITS.md`; para refazer: `python3 tools/fetch_sfx.py sfx_src && python3 tools/build_sfx.py sfx_src public/sfx`.
+
+## Arte de referência
+
+`assets-src/zimage/` guarda três mãos geradas com Z-Image Turbo durante os testes (relaxada, empurrando, palma), para uso futuro.

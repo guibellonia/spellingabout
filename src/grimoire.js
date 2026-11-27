@@ -77,6 +77,7 @@ export class Grimoire {
     const th = Math.tan((cam.fov * Math.PI) / 360);
     this.camPt.set(ndcX * th * cam.aspect * DEPTH, ndcY * th * DEPTH, -DEPTH);
     this.g.hand.drawTarget = this.camPt;
+    this.g.hand.drawScreen = src;
     this.g.ui.setCursor(this.cursor.x, this.cursor.y, this.hover);
   }
 

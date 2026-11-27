@@ -1,0 +1,307 @@
+// First-person hand made from the hand-drawn sprite sheet (public/hand, built by tools/build_hand_frames.py).
+//
+// Each frame is a silhouette + luminance map. A full-screen pass re-inks it at screen resolution
+// (crisp silhouette, wobbly outline, inner lines from the drawing, the game's hatching in the dark
+// tones, a share of the original blended back), boils the lines 12x a second like a re-traced
+// cartoon, and extends the sleeve along the arm so the hand can move anywhere on screen.
+// Same interface as the old 3D Hand: setMode / gesture / update / tipWorld / palmWorld.
+import * as THREE from 'three';
+import { shared } from './materials.js';
+import { damp } from './rng.js';
+
+let UP = 4; // atlas frames are upscaled (read from hand.json)
+const REF_H = 60; // a typical frame height in sheet pixels
+const HAND_H = 0.44; // REF_H maps to this fraction of the screen height
+
+// gesture (pose, place) -> clip: [[clipName, frameIndex, seconds], ...]
+const GESTURES = {
+  slash: [['cancel', 0, 0.05], ['cancel', 1, 0.07], ['cancel', 2, 0.16], ['reach', 1, 0.15]],
+  push: [['push', 0, 0.05], ['push', 1, 0.07], ['push', 2, 0.35]],
+  open: [['interact', 2, 0.08], ['interact', 3, 0.35]],
+  raise: [['raise', 0, 0.06], ['raise', 1, 0.06], ['raise', 2, 0.08], ['raise', 3, 0.45]],
+  claw: [['pull', 0, 0.12], ['pull', 1, 0.5]],
+  fist: [['fist', 0, 0.5]],
+  pinch: [['pinch', 0, 0.7]],
+  snap: [['pinch', 0, 0.16], ['open', 0, 0.4]],
+  two: [['point', 0, 0.4]],
+  point: [['draw', 1, 0.3]],
+  knife: [['cancel', 2, 0.2]],
+};
+
+export class SpriteHand {
+  constructor(camera, post) {
+    this.camera = camera;
+    this.post = post;
+    this.ready = false;
+    this.mode = 'idle';
+    this.drawTarget = null; // camera-space point (from the grimoire) -> we use drawScreen instead
+    this.drawScreen = null; // {x, y} in source NDC
+    this.time = 0;
+    this.kick = 0;
+    this.shake = 0;
+    this.bob = 0;
+    this.visible = true;
+    this.override = null;
+    this.pos = new THREE.Vector2(0.73, 0.7); // anchor position, screen fraction (top-left origin)
+    this.rot = 0;
+    this.flash = 0;
+    this.cur = null;
+    this.u = {
+      tAtlas: { value: null }, uAtlas: { value: new THREE.Vector2(1, 1) },
+      uFrame: { value: new THREE.Vector4(0, 0, 1, 1) },
+      uPos: { value: new THREE.Vector2() }, uSize: { value: new THREE.Vector2(1, 1) }, uAnchor: { value: new THREE.Vector2(0.5, 0.5) },
+      uRot: { value: new THREE.Vector2(1, 0) }, uArm: { value: new THREE.Vector2(0, 1) }, uExit: { value: new THREE.Vector2(0.5, 1) },
+      uRes: { value: new THREE.Vector2(1, 1) }, uBoil: { value: 0 }, uOn: { value: 1 },
+      tHatchA: { value: null }, tHatchB: { value: null },
+      uPaper: shared.uniforms.uPaper, uInk: shared.uniforms.uInk,
+      uSkinTone: shared.uniforms.uSkinTone, uSkinGlow: shared.uniforms.uSkinGlow, uSkinPattern: shared.uniforms.uSkinPattern,
+      uFlash: { value: 0 }, uFlashColor: { value: new THREE.Color(0.7, 0.4, 1) },
+    };
+    this.material = new THREE.ShaderMaterial({
+      uniforms: this.u, vertexShader: VERT, fragmentShader: FRAG,
+      depthTest: false, depthWrite: false, transparent: true,
+      blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    });
+    this.scene = new THREE.Scene();
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
+    quad.frustumCulled = false;
+    this.scene.add(quad);
+    this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    post.overlay = this;
+    this.load();
+  }
+
+  async load(base = './hand/') {
+    const [meta, tex] = await Promise.all([
+      fetch(base + 'hand.json').then((r) => r.json()),
+      new THREE.TextureLoader().loadAsync(base + 'hand_atlas.png'),
+    ]);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.flipY = false;
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+    this.meta = meta;
+    UP = meta.up || 4;
+    this.u.tAtlas.value = tex;
+    this.u.uAtlas.value.set(meta.size[0], meta.size[1]);
+    this.u.tHatchA.value = shared.textures.hatch.A;
+    this.u.tHatchB.value = shared.textures.hatch.B;
+    // arm direction per frame: from the silhouette centre toward where the sleeve leaves the frame
+    for (const frames of Object.values(meta.clips)) for (const f of frames) {
+      const e = f.exits, pts = [];
+      if (e.bottom) pts.push([e.bx, 1]);
+      if (e.left) pts.push([0, (e.ly + 1) / 2]);
+      if (e.right) pts.push([1, (e.ry + 1) / 2]);
+      if (!pts.length) pts.push([0.6, 1]);
+      const ex = pts.reduce((a, p) => a + p[0], 0) / pts.length, ey = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      let dx = (ex - f.c[0]) * f.w, dy = (ey - f.c[1]) * f.h;
+      const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+      f.arm = [dx / f.w, dy / f.h];
+      f.exit = [ex, ey];
+    }
+    this.ready = true;
+  }
+
+  frame(clip, i) {
+    const c = this.meta.clips[clip];
+    return c[((i % c.length) + c.length) % c.length];
+  }
+
+  setVisible(v) { this.visible = v; }
+  setMode(m) { this.mode = m; }
+
+  // same signature as the 3D hand: map the old pose names onto drawn clips
+  gesture(pose, place = 'cast', dur = 0.6, kick = 0) {
+    let key = pose;
+    if (pose === 'point' && place === 'cast' && kick >= 1) key = 'slash';
+    else if (pose === 'open' && place === 'push') key = 'push';
+    else if (pose === 'open' && place === 'raise') key = 'raise';
+    else if (pose === 'open') key = 'open';
+    else if (pose === 'fist') key = 'fist';
+    const seq = GESTURES[key] || GESTURES.open;
+    this.override = { seq, t0: this.time };
+    this.kick = Math.max(this.kick, Math.abs(kick));
+    this.pull = kick < 0;
+  }
+
+  update(dt, { speed = 0, grounded = true, sprint = false } = {}) {
+    this.time += dt;
+    if (!this.ready) return;
+    const step = Math.floor(this.time * 12); // drawn on twos: 12 updates a second
+    this.u.uBoil.value = step % 97;
+    this.kick = damp(this.kick, 0, 7, dt);
+    this.shake = damp(this.shake, 0, 6, dt);
+    this.flash = damp(this.flash, 0, 6, dt);
+
+    // pick the frame
+    let f, anchor = 'c', target = null, rot = 0;
+    if (this.override) {
+      let t = this.time - this.override.t0, cur = null;
+      for (const s of this.override.seq) { if (t < s[2]) { cur = s; break; } t -= s[2]; }
+      if (!cur) this.override = null;
+      else f = this.frame(cur[0], cur[1]);
+    }
+    const moving = Math.min(1, speed / 6);
+    if (!f) {
+      if (this.mode === 'draw') {
+        f = this.frame('point', 0);
+        anchor = 'tip';
+        if (this.drawScreen) target = { x: this.drawScreen.x * 0.5 + 0.5, y: 0.5 - this.drawScreen.y * 0.5 };
+        // lean the arm toward the side it reaches for, pivoting on the fingertip
+        rot = this.drawScreen ? 0.35 - (this.drawScreen.x * 0.5 + 0.5) * 0.55 : 0;
+      } else if (this.mode === 'hold') {
+        f = this.frame('reach', Math.floor(this.time * 7));
+      } else if (moving > 0.3 && grounded) {
+        f = sprint ? this.frame('run', Math.floor(this.time * 12)) : this.frame('walk', Math.floor(this.time * 9));
+      } else {
+        f = this.frame('idle', Math.floor(this.time * 6));
+      }
+    }
+    this.cur = f;
+
+    // place it: frames are kept at the sheet's relative scale
+    const res = this.u.uRes.value;
+    const k = (res.y * (this.mode === 'draw' ? 0.5 : HAND_H)) / REF_H;
+    const wPx = (f.w / UP) * k, hPx = (f.h / UP) * k;
+    let ax = f.c[0], ay = f.c[1];
+    if (anchor === 'tip') { ax = f.tips.u[0]; ay = f.tips.u[1]; }
+    let px, py;
+    if (target) {
+      px = target.x; py = target.y;
+    } else {
+      const bob = this.mode === 'idle' ? moving * 0.012 : 0;
+      px = 0.74 - this.kick * 0.05; py = 0.76 - this.kick * 0.04 + Math.abs(Math.sin(this.time * 9)) * bob + (sprint ? 0.03 : 0);
+      if (this.mode === 'hold') { px = 0.66; py = 0.66; }
+    }
+    const sh = this.shake * 0.01;
+    this.pos.x = damp(this.pos.x, px, target ? 30 : 14, dt) + (Math.random() - 0.5) * sh;
+    this.pos.y = damp(this.pos.y, py, target ? 30 : 14, dt) + (Math.random() - 0.5) * sh;
+    this.rot = damp(this.rot, rot, 10, dt);
+    const U = this.u;
+    U.uFrame.value.set(f.x, f.y, f.w, f.h);
+    U.uSize.value.set(wPx, hPx);
+    U.uAnchor.value.set(ax, ay);
+    U.uPos.value.set(this.pos.x * res.x, this.pos.y * res.y);
+    U.uRot.value.set(Math.cos(this.rot), Math.sin(this.rot));
+    U.uArm.value.set(f.arm[0], f.arm[1]);
+    U.uExit.value.set(f.exit[0], f.exit[1]);
+    U.uOn.value = this.visible ? 1 : 0;
+    U.uFlash.value = this.flash;
+    const tp = anchor === 'tip' ? f.tips.u : f.tips.ul;
+    this.tipPx = this.uvToPx(tp[0], tp[1]);
+  }
+
+  uvToPx(u, v) {
+    const U = this.u;
+    const dx = (u - U.uAnchor.value.x) * U.uSize.value.x, dy = (v - U.uAnchor.value.y) * U.uSize.value.y;
+    const c = U.uRot.value.x, s = U.uRot.value.y;
+    return { x: U.uPos.value.x + dx * c - dy * s, y: U.uPos.value.y + dx * s + dy * c };
+  }
+
+  setSize(w, h) { this.u.uRes.value.set(w, h); }
+
+  // world-space point just in front of the fingertip (for spawning effects)
+  tipWorld(out = new THREE.Vector3()) {
+    const res = this.u.uRes.value;
+    const p = this.tipPx || { x: res.x * 0.6, y: res.y * 0.6 };
+    out.set((p.x / res.x) * 2 - 1, 1 - (p.y / res.y) * 2, 0.5).unproject(this.camera).sub(this.camera.position).normalize();
+    return out.multiplyScalar(0.45).add(this.camera.position);
+  }
+
+  palmWorld(out = new THREE.Vector3()) {
+    const res = this.u.uRes.value;
+    const p = this.uvToPx(this.cur?.c[0] ?? 0.5, this.cur?.c[1] ?? 0.5);
+    out.set((p.x / res.x) * 2 - 1, 1 - (p.y / res.y) * 2, 0.5).unproject(this.camera).sub(this.camera.position).normalize();
+    return out.multiplyScalar(0.4).add(this.camera.position);
+  }
+}
+
+const VERT = 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }';
+
+const FRAG = /* glsl */`
+uniform sampler2D tAtlas, tHatchA, tHatchB;
+uniform vec2 uAtlas, uPos, uSize, uAnchor, uRot, uArm, uExit, uRes;
+uniform vec4 uFrame;
+uniform float uBoil, uOn, uSkinTone, uSkinPattern, uFlash;
+uniform vec3 uPaper, uInk, uSkinGlow, uFlashColor;
+
+float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+
+vec2 toUV(vec2 px) {
+  vec2 d = px - uPos;
+  d = vec2(d.x * uRot.x + d.y * uRot.y, -d.x * uRot.y + d.y * uRot.x);
+  return d / uSize + uAnchor;
+}
+vec4 tap(vec2 uv) {
+  vec2 a = (uFrame.xy + clamp(uv, vec2(0.002), vec2(0.998)) * uFrame.zw) / uAtlas;
+  return texture2D(tAtlas, a);
+}
+// beyond the frame, continue the sleeve along the arm direction
+vec2 extend(vec2 uv, out float ok) {
+  ok = 1.0;
+  if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) return uv;
+  ok = 0.0;
+  vec2 d = -uArm + vec2(1e-5, 1.3e-5);
+  if (dot(uv - uExit, uArm) < -0.02) return uv;
+  vec2 inv = 1.0 / d;
+  vec2 t0 = (vec2(0.0) - uv) * inv, t1 = (vec2(1.0) - uv) * inv;
+  vec2 tmin = min(t0, t1), tmax = max(t0, t1);
+  float te = max(tmin.x, tmin.y), tx = min(tmax.x, tmax.y);
+  if (te > tx || tx < 0.0) return uv;
+  ok = 1.0;
+  return uv + d * (max(te, 0.0) + 0.004);
+}
+
+float tam(vec2 p, float d) {
+  vec3 a = texture2D(tHatchA, p).rgb, b = texture2D(tHatchB, p).rgb;
+  float t = d * 6.0;
+  vec3 wa = clamp(vec3(t) - vec3(0.0, 1.0, 2.0), 0.0, 1.0), wb = clamp(vec3(t) - vec3(3.0, 4.0, 5.0), 0.0, 1.0);
+  return max(max(max(a.r * wa.x, a.g * wa.y), max(a.b * wa.z, b.r * wb.x)), max(b.g * wb.y, b.b * wb.z));
+}
+
+void main() {
+  if (uOn < 0.5) discard;
+  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+  // boil: re-trace through a fresh smooth displacement field every 1/12 s
+  vec2 bo = vec2(n2(px / 70.0 + uBoil * 3.7), n2(px / 70.0 - uBoil * 2.9 + 11.0)) - 0.5;
+  vec2 uv = toUV(px + bo * 3.0 * (uRes.y / 900.0));
+  float ok;
+  vec2 suv = extend(uv, ok);
+  if (ok < 0.5) discard;
+  bool ext = any(notEqual(suv, uv));
+  vec4 s = tap(suv);
+  float a = smoothstep(0.38, 0.62, s.a);
+  if (a < 0.01) discard;
+
+  // the drawing itself, lightly sharpened, mapped onto the page's paper and ink
+  vec2 sp = 1.0 / uFrame.zw;            // one atlas pixel in uv
+  float L0 = s.r;
+  float bl = 0.0;
+  for (int i = 0; i < 6; i++) {
+    float an = float(i) * 1.0472;
+    bl += tap(suv + vec2(cos(an), sin(an)) * sp * 2.2).r;
+  }
+  bl /= 6.0;
+  float Ls = clamp(L0 + (L0 - bl) * 1.1, 0.0, 1.0);
+  float wob = n2(px / 7.0 + uBoil * 5.1);
+  float ax = tap(suv + vec2(sp.x * 3.0, 0.0)).a - tap(suv - vec2(sp.x * 3.0, 0.0)).a;
+  float ay = tap(suv + vec2(0.0, sp.y * 3.0)).a - tap(suv - vec2(0.0, sp.y * 3.0)).a;
+  float sil = smoothstep(0.35, 0.8, length(vec2(ax, ay))) * (0.55 + 0.35 * wob);
+  float tone = smoothstep(0.06, 0.93, Ls) * (1.0 - uSkinTone * 0.6);
+  if (ext) tone *= 0.9;
+  vec3 col = mix(uInk, uPaper, tone);
+  col = mix(col, uInk, sil);
+  float L = Ls;
+  // skin glow patterns (embers / runes) ride on the drawing's own lines
+  if (uSkinPattern > 0.5 && uSkinPattern < 2.5) {
+    float g = smoothstep(0.35, 0.15, L) * step(0.55, n2(px / 14.0 + uBoil * 0.2)) * (uSkinPattern < 1.5 ? 1.0 : 0.7);
+    col = mix(col, uSkinGlow, g * 0.85);
+  }
+  col = mix(col, uFlashColor, uFlash * (1.0 - L) * 0.6);
+  gl_FragColor = vec4(col * a, a);
+}
+`;

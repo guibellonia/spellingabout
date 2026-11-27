@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { initPhysics, World } from './world.js';
 import { generateCity, streetMask } from './citygen.js';
 import { initMaterials, makeInkMaterial, makeSkyMaterial, shared } from './materials.js';
-import { Hand } from './hand.js';
+import { SpriteHand } from './spritehand.js';
 import { VFX, SPRITE } from './vfx.js';
 import { Post } from './post.js';
 import { Audio } from './audio.js';
@@ -59,8 +59,7 @@ class Game {
     this.vfx = new VFX(this.scene);
     this.post = new Post(this.renderer);
     this.audio = new Audio('./sfx/');
-    this.handMat = makeInkMaterial({ hand: true });
-    this.hand = new Hand(this.camera, this.handMat);
+    this.hand = new SpriteHand(this.camera, this.post);
     this.player = new Player(this.camera);
     this.spells = new Spells(this);
     this.grimoire = new Grimoire(this);
@@ -255,6 +254,7 @@ class Game {
     canvas.addEventListener('click', () => { if (this.state === 'play' && !this.locked) lock(); });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === canvas;
+      this.lockT = performance.now();
       if (!this.locked && this.state === 'play' && !this.grimoire.active) this.pause();
     });
     addEventListener('keydown', (e) => {
@@ -291,6 +291,8 @@ class Game {
     addEventListener('blur', () => { this.keys = {}; this.grimoire.close(); });
     addEventListener('mousemove', (e) => {
       if (this.state !== 'play') return;
+      // browsers report a bogus jump right after the pointer gets locked
+      if (performance.now() - (this.lockT || 0) < 120 || Math.abs(e.movementX) > 300 || Math.abs(e.movementY) > 300) return;
       if (this.grimoire.active) {
         this.grimoire.move(e.movementX, e.movementY, this.locked ? null : { x: e.clientX, y: e.clientY });
       } else if (this.locked || this.dragLook) {
