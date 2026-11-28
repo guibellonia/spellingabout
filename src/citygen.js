@@ -2,6 +2,7 @@
 // Every structure is described in its own frame (origin + rotation about Y) so
 // facade textures line up with its walls.
 import { RNG, Noise2D, clamp, smoothstep } from './rng.js';
+import { fbm3 } from './planet.js';
 import {
   MAT, box, gable, pyramid, cylinder, cone, voussoir, hullFromPoints, orientFaces, allPoints, deformFaces,
 } from './convex.js';
@@ -71,13 +72,40 @@ export function generateCity(seed, sizeName = 'medium') {
   const buildings = [];
   let streetSegs = [];
 
-  const heightAt = (x, z) => {
+  // the planet: the flat map wraps onto a sphere whose surface is at least the old square map
+  const Rp = Math.max(240, (R + 260) * 0.68);
+  const antipode = Math.PI * Rp;
+  const dirOf = (x, z) => {
+    const d = Math.hypot(x, z), a = d / Rp, s = d > 1e-9 ? Math.sin(a) / d : 0;
+    return [x * s, Math.cos(a), z * s];
+  };
+  const fromDir = (n) => {
+    const a = Math.acos(Math.max(-1, Math.min(1, n[1]))), l = Math.hypot(n[0], n[2]) || 1e-9;
+    return [(n[0] / l) * a * Rp, (n[2] / l) * a * Rp];
+  };
+  const randDir = () => { const u = rng.range(-1, 1), a = rng.range(0, Math.PI * 2), s = Math.sqrt(1 - u * u); return [Math.cos(a) * s, u, Math.sin(a) * s]; };
+  const cityH = (x, z) => {
     const r = Math.hypot(x, z);
     const t = smoothstep(R + 22, R + 115, r);
     if (t <= 0) return 0;
     const n = noise.fbm(x / 95, z / 95, 4) * 0.5 + 0.5;
     const ridge = 1 - Math.abs(noise.fbm(x / 210 + 9, z / 210 - 3, 3));
     return t * (n * 30 + ridge * 18 + 2);
+  };
+  // far side: hills from 3D noise on the sphere (no seam at the antipode)
+  const farH = (n) => {
+    const k = 3.2, o = (seed % 97) * 0.37;
+    const base = fbm3(n[0] * k + o, n[1] * k, n[2] * k - o, 4) * 0.5 + 0.5;
+    const ridge = 1 - Math.abs(fbm3(n[0] * 1.7 - o, n[1] * 1.7 + 3, n[2] * 1.7, 3));
+    return base * 26 + ridge * ridge * 20 + 2;
+  };
+  const farA = R + 190, farB = R + 300;
+  const heightAt = (x, z) => {
+    const d = Math.hypot(x, z);
+    const b = smoothstep(farA, farB, d);
+    let h = b < 1 ? cityH(x, z) * (1 - b) : 0;
+    if (b > 0) h += farH(dirOf(x, z)) * b;
+    return h;
   };
 
   const occupy = (o) => {
@@ -452,15 +480,49 @@ export function generateCity(seed, sizeName = 'medium') {
   }
 
   // ---------------- clouds: puffy, cuttable, floating
-  const nClouds = sizeName === 'small' ? 22 : sizeName === 'large' ? 46 : 34;
+  const nClouds = sizeName === 'small' ? 40 : sizeName === 'large' ? 75 : 56;
   for (let i = 0; i < nClouds; i++) {
-    const a = rng.range(0, 6.28), r = Math.sqrt(rng.range(0, (R + 280) ** 2));
-    addB({ kind: 'cloud', x: Math.cos(a) * r, y: rng.range(95, 175), z: Math.sin(a) * r, rot: rng.range(0, 6.28), parts: cloud(rng), sound: 'cloud' });
+    const [x, z] = fromDir(randDir());
+    addB({ kind: 'cloud', x, y: rng.range(62, 105) + Math.max(0, heightAt(x, z) * 0.6), z, rot: rng.range(0, 6.28), parts: cloud(rng), sound: 'cloud' });
+  }
+
+  // ---------------- the far side of the world: forests, boulders, a few ruins, and a stone ring at the antipode
+  const farTrees = sizeName === 'small' ? 900 : sizeName === 'large' ? 1500 : 1200;
+  const cosMin = Math.cos((R + 230) / Rp);
+  for (let i = 0; i < farTrees; i++) {
+    const n = randDir();
+    if (n[1] > cosMin) continue;
+    const [x, z] = fromDir(n);
+    if (Math.hypot(x, z) > antipode - 22) continue;
+    const dens = fbm3(n[0] * 6 + 1, n[1] * 6, n[2] * 6 - 2, 3);
+    if (dens < -0.05 && rng.chance(0.8)) continue;
+    const o = obb(x, z, 1, 0, 2.6, 2.6);
+    if (overlaps(o)) continue;
+    occupy(o);
+    const y = heightAt(x, z) - 0.15;
+    if (rng.chance(0.78)) addB({ kind: 'tree', x, y, z, rot: rng.range(0, 6.28), parts: tree(rng, rng.range(0.9, 1.5)), sound: 'wood' });
+    else addB({ kind: 'rock', x, y: y - 0.3, z, rot: rng.range(0, 6.28), parts: [rock(rng)], sound: 'stone' });
+  }
+  for (let i = 0; i < 5; i++) {
+    const n = randDir();
+    if (n[1] > Math.cos((R + 260) / Rp)) continue;
+    const [x, z] = fromDir(n);
+    if (Math.hypot(x, z) > antipode - 40) continue;
+    const o = obb(x, z, 1, 0, 8, 8);
+    if (overlaps(o)) continue;
+    occupy(o);
+    const kinds = [() => watchtower(rng), () => stoneCircle(rng), () => roundTower(rng, 3.4, rng.range(12, 18))];
+    const k = rng.int(0, kinds.length - 1);
+    addB({ kind: ['watchtower', 'stones', 'tower'][k], x, y: heightAt(x, z) - 0.6, z, rot: rng.range(0, 6.28), parts: kinds[k](), sound: 'stone' });
+  }
+  {
+    const x = antipode - 0.5, z = 0.01;
+    addB({ kind: 'stones', x, y: heightAt(x, z) - 0.5, z, rot: 0, parts: stoneCircle(rng, 1.8), sound: 'stone' });
   }
 
   const spawnDist = plazaR - 5;
   const spawn = { x: -cathDir[0] * spawnDist, y: 0, z: -cathDir[1] * spawnDist, yaw: Math.atan2(-cathDir[0], -cathDir[1]) };
-  return { buildings, streets, R, plazaR, heightAt, spawn, cathDir, extent: R + 260 };
+  return { buildings, streets, R, plazaR, heightAt, spawn, cathDir, extent: R + 260, Rp };
 }
 
 // ---------------------------------------------------------------- styles & parts
@@ -741,12 +803,12 @@ function keep(rng) {
   return P;
 }
 
-function stoneCircle(rng) {
-  const P = [], n = rng.int(9, 13), R = rng.range(7, 10);
+function stoneCircle(rng, S = 1) {
+  const P = [], n = rng.int(9, 13), R = rng.range(7, 10) * S;
   for (let k = 0; k < n; k++) {
     if (rng.chance(0.12)) continue;
     const a = (k / n) * Math.PI * 2;
-    const h = rng.range(2.6, 4.4), w = rng.range(0.9, 1.4), t = rng.range(0.6, 0.9);
+    const h = rng.range(2.6, 4.4) * S, w = rng.range(0.9, 1.4) * S, t = rng.range(0.6, 0.9) * S;
     const st = box(-w / 2, 0, -t / 2, w / 2, h, t / 2, MAT.STONE);
     const lean = rng.range(-0.08, 0.08);
     deformFaces(st, (p) => [p[0] + lean * p[1], p[1], p[2]]);

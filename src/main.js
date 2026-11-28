@@ -7,10 +7,12 @@ import { VFX, SPRITE } from './vfx.js';
 import { Post } from './post.js';
 import { Audio } from './audio.js';
 import { Player } from './player.js';
-import { Spells, HOTBAR, SPELLS } from './spells.js';
+import { Spells, HOTBAR, HOTKEYS, SPELLS } from './spells.js';
 import { Grimoire } from './grimoire.js';
 import { Aim } from './aim.js';
 import { NPCs } from './npcs.js';
+import { PLANET } from './planet.js';
+import { Planets } from './planets.js';
 import { UI } from './ui.js';
 import { MAP_SKINS, HAND_SKINS, SPELL_SKINS, ECLIPSE } from './skins.js';
 import { MAT } from './convex.js';
@@ -34,7 +36,7 @@ class Game {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 0.05, 1500);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 0.05, 2400);
     this.scene.add(this.camera);
 
     initMaterials();
@@ -42,7 +44,8 @@ class Game {
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 16), makeSkyMaterial());
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
-    this.sky.material.uniforms.uSunDir.value.copy(SUN_DIR);
+    this.sunDir = SUN_DIR.clone();
+    this.sky.material.uniforms.uSunDir.value.copy(this.sunDir);
     this.scene.add(this.sky);
 
     this.sun = new THREE.DirectionalLight(0xffffff, 1.5 * Math.PI);
@@ -64,6 +67,7 @@ class Game {
     this.player = new Player(this.camera);
     this.spells = new Spells(this);
     this.npcs = new NPCs(this);
+    this.planets = new Planets(this);
     this.grimoire = new Grimoire(this);
     this.fx = this.makeFx();
     this.ui = new UI(this);
@@ -82,15 +86,15 @@ class Game {
     this.world.onImpact = (p, s, pos) => {
       this.audio.impact(p.kind, s, pos.clone(), p.body.mass());
       if (s > 7 && p.volume > 1.5) {
-        this.vfx.emit({ pos: pos.clone(), sprite: SPRITE.HATCHPUFF, color: this.inkColor(), size: Math.cbrt(p.volume) * 0.8, size1: Math.cbrt(p.volume) * 2.2, life: 1.4, alpha: 0.35, add: 0, vel: new THREE.Vector3(0, 0.8, 0) });
+        this.vfx.emit({ pos: pos.clone(), sprite: SPRITE.HATCHPUFF, color: this.inkColor(), size: Math.cbrt(p.volume) * 0.8, size1: Math.cbrt(p.volume) * 2.2, life: 1.4, alpha: 0.35, add: 0, vel: PLANET.up(pos).multiplyScalar(0.8) });
       }
     };
     this.world.onDust = (pos, size, kind) => {
-      this.vfx.emit({ pos, sprite: kind === 'foliage' ? SPRITE.INK : SPRITE.HATCHPUFF, color: this.inkColor(), size: Math.max(0.3, size * 2), size1: Math.max(0.6, size * 4), life: 1.1, alpha: 0.45, add: 0, vel: new THREE.Vector3(0, 0.5, 0) });
+      this.vfx.emit({ pos, sprite: kind === 'foliage' ? SPRITE.INK : SPRITE.HATCHPUFF, color: this.inkColor(), size: Math.max(0.3, size * 2), size1: Math.max(0.6, size * 4), life: 1.1, alpha: 0.45, add: 0, vel: PLANET.up(pos).multiplyScalar(0.5) });
     };
 
     this.sunAlive = true;
-    this.sunDir = SUN_DIR;
+    this.env = { night: 0, space: 0, lookT: -1, far: 2400 };
     this.eclipse = { t: 0, target: 0, delay: 0 };
     this.burstT = 0;
     this.applyMapSkin(this.settings.mapSkin);
@@ -120,12 +124,15 @@ class Game {
   newWorld(seed) {
     this.seed = seed || `${WORDS[Math.floor(Math.random() * WORDS.length)]}-${Math.floor(Math.random() * 900 + 100)}`;
     this.spells.reset();
+    if (this.haste) this.endHaste();
+    this.player.scale = 1; this.player.speedMul = 1;
     this.vfx.clear();
     if (this.eclipse) this.restoreSun(true);
     const t0 = performance.now();
     this.city = generateCity(hashString(this.seed), this.settings.size);
     this.world.build(this.city);
     this.npcs.spawnAll(this.city, this.settings.size);
+    this.planets.build(hashString(this.seed));
     const mask = streetMask(this.city);
     const tex = new THREE.CanvasTexture(mask.canvas);
     tex.flipY = false;
@@ -136,7 +143,8 @@ class Game {
     shared.uniforms.uStreetSize.value.set(mask.size, mask.size);
     this.player.attach(this.world);
     const s = this.city.spawn;
-    this.player.spawn(s.x, s.y, s.z, s.yaw);
+    const sp = PLANET.toWorld(s.x, s.y, s.z);
+    this.player.spawn(sp.x, sp.y, sp.z, s.yaw, PLANET.frame(s.x, s.z));
     this.player.update(0, {});
     this.genMs = performance.now() - t0;
     if (location.hash === '#debug') console.log('world', this.seed, this.world.stats(), Math.round(this.genMs) + 'ms');
@@ -157,7 +165,8 @@ class Game {
   // the current map skin, blended toward the eclipse look by this.eclipse.t (0..1)
   applyLook() {
     const base = MAP_SKINS[this.settings.mapSkin] || MAP_SKINS.ink;
-    const t = this.eclipse?.t || 0;
+    // the eclipse look also serves the night side of the planet
+    const t = Math.max(this.eclipse?.t || 0, this.env?.night || 0);
     const mix = (a, b) => (Array.isArray(a) ? a.map((v, i) => v + (b[i] - v) * t) : a + (b - a) * t);
     const pick = (a, b) => (t > 0.5 ? b : a);
     const s = {
@@ -174,6 +183,7 @@ class Game {
     U.uWash.value = s.wash; U.uOil.value = s.oil; U.uInvertTone.value = s.invert; U.uWindowGlow.value = s.windowGlow;
     U.uExposure.value = s.exposure; U.uContrast.value = s.contrast; U.uToneBias.value = s.toneBias;
     U.uFogNear.value = s.fogNear; U.uFogFar.value = s.fogFar; U.uHatchMul.value = s.hatchMul;
+    this.fogBase = [s.fogNear, s.fogFar];
     if (base.palette && t < 0.5) for (const [m, c] of Object.entries(base.palette)) U.uPalette.value[m].set(...c);
     P.uPaperAmt.value = mix(bp.paper, ep.paper); P.uSplatAmt.value = mix(bp.splat, ep.splat); P.uVignette.value = mix(bp.vignette, ep.vignette);
     P.uVigColor.value.set(...mix(bp.vig, ep.vig)); P.uKuwahara.value = pick(bp.kuwahara, ep.kuwahara); P.uSat.value = mix(bp.sat, ep.sat);
@@ -184,7 +194,8 @@ class Game {
     sk.uCloudColor.value.set(...mix(bs.cloudColor, es.cloudColor)); sk.uSunInk.value = mix(bs.sunInk, es.sunInk);
     sk.uSunColor.value.set(...(bs.sunColor || base.ink)); sk.uSunFill.value = bs.sunColor && this.settings.mapSkin === 'sumi' ? 1 : 0;
     sk.uStars.value = t;
-    this.sun.color.setRGB(...s.sun); this.sun.intensity = s.sunI * Math.PI;
+    if (this.env) this.env.lookT = t;
+    this.sun.color.setRGB(...s.sun); this.sun.intensity = s.sunI * Math.PI; this.sunBaseI = s.sunI * Math.PI;
     this.hemi.color.setRGB(...s.hemiSky); this.hemi.groundColor.setRGB(...s.hemiGround); this.hemi.intensity = s.hemiI * Math.PI;
     const css = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(',')})`;
     document.body.style.background = css(s.paper);
@@ -201,7 +212,7 @@ class Game {
     const sk = this.sky.material.uniforms;
     sk.uSunAlive.value = 0;
     this.burstT = 0.0001;
-    const far = this.camera.position.clone().addScaledVector(SUN_DIR, 520);
+    const far = this.camera.position.clone().addScaledVector(this.sunDir, 520);
     const pal = this.spells.pal('cut');
     this.vfx.emit({ pos: far, sprite: SPRITE.FLARE, color: [1, 0.95, 0.8], size: 260, size1: 700, life: 1.4, add: 1 });
     this.vfx.burst(far, 70, { sprite: SPRITE.FLAME, color: [1, 0.9, 0.6], color1: [1, 0.4, 0.1], size: 40, size1: 6, speed: 160, life: 2.6, add: 1, drag: 0.6 });
@@ -216,6 +227,115 @@ class Game {
     this.ui.toast('O Sol caiu', [1, 0.6, 0.2], 'Rebobinar (R) traz a luz de volta');
     this.eclipse.target = 1;
     this.eclipse.delay = 1.1;
+  }
+
+  onPlanetDeath(body) {
+    this.ui.toast(`${body.name} partido`, null, 'sem gravidade, os pedaços vagam pelo espaço');
+    this.audio.play('planet_crack', { bus: 'ui', volume: 1, verb: 0.9, delay: 0.15 });
+    this.audio.play('float_drone', { bus: 'ui', volume: 0.6, rate: 0.45, delay: 0.9 });
+    this.fx.shake(0.8);
+  }
+
+  // ------------------------------------------------------------ Velocidade Divina
+  startHaste(pal) {
+    this.haste = { t: 0, max: 7, next: 0, i: 0, pal };
+    this.player.speedMul = 2.3;
+    this.fx.impact({ a: new THREE.Vector2(0.15, 0.5), b: new THREE.Vector2(0.85, 0.5), color: pal.main, dur: 0.1 });
+    this.fx.hitstop(0.08); this.fx.flash(pal.core, 0.35); this.fx.chroma(2.2); this.fx.fov(16); this.fx.speed(1);
+    this.audio.play('haste_in', { bus: 'ui', volume: 1 });
+    this.haste.loop = this.audio.play('haste_loop', { loop: true, bus: 'ui', volume: 0.75 });
+    this.audio.setMuffle(0.55);
+    this.hand.gesture('run', 'cast', 0.5, 0.8);
+    this.ui.toast('Velocidade Divina', pal.main, 'o mundo quase parou · lance de novo para sair');
+  }
+
+  endHaste() {
+    const H = this.haste;
+    if (!H) return;
+    this.haste = null;
+    this.player.speedMul = 1;
+    H.loop?.stop(0.2);
+    this.audio.setMuffle(0);
+    this.audio.play('haste_out', { bus: 'ui', volume: 0.95 });
+    this.fx.impact({ a: new THREE.Vector2(0.5, 0.15), b: new THREE.Vector2(0.5, 0.85), color: H.pal.main, dur: 0.08 });
+    this.fx.flash([1, 1, 1], 0.25); this.fx.chroma(1.5); this.fx.shake(0.3);
+  }
+
+  updateHaste(dt) {
+    const H = this.haste;
+    if (!H) return;
+    H.t += dt;
+    if (H.t > H.max) { this.endHaste(); return; }
+    // after-images: one every few hundredths of a second, cycling through electric colours
+    H.next -= dt;
+    const P = this.player;
+    if (H.next <= 0 && P.speed > 1.5) {
+      H.next = 0.035;
+      const cols = [[0.1, 1, 0.95], [1, 0.2, 0.85], [1, 0.95, 0.2], [0.35, 1, 0.3], [0.45, 0.4, 1]];
+      const q = P.frame.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), P.yaw));
+      this.vfx.afterimage(P.feet(), q, cols[H.i++ % cols.length], P.scale, 0.9);
+    }
+  }
+
+  // ------------------------------------------------------------ dash (Q)
+  dash() {
+    const now = performance.now();
+    if (now < (this.dashCool || 0)) return;
+    this.dashCool = now + 500;
+    const P = this.player;
+    let dir;
+    if (P.fly) dir = P.lookDir();
+    else dir = P.wish && P.wish.lengthSq() > 0 ? P.wish.clone() : P.basis().fwd;
+    if (P.fly && P.wish && P.wish.lengthSq() > 0 && !this.keys.KeyW) dir = P.wish.clone();
+    dir.normalize();
+    P.dash(dir, P.fly ? 70 : 36, 0.17);
+    this.dashT = 0.22; this.dashDir = dir; this.dashHit = new Set();
+    const pal = this.spells.pal('repulse');
+    this.fx.fov(15); this.fx.speed(1); this.fx.chroma(1.1); this.fx.shake(0.12);
+    this.audio.play('dash', { bus: 'ui', volume: 0.95, vary: 0.08 });
+    this.hand.gesture('open', 'push', 0.3, 1.3);
+    const f = P.feet();
+    this.vfx.burst(f.clone().addScaledVector(P.up, 0.3), 14, { sprite: SPRITE.HATCHPUFF, color: this.inkColor(), size: 0.5, size1: 1.8, speed: 3, life: 0.9, alpha: 0.45, add: 0, dir: dir.clone().negate(), cone: 0.8 });
+    this.vfx.ring(f.clone().addScaledVector(P.up, 0.15), P.up, { color: pal.main, radius: 2.6, life: 0.35, width: 0.18, add: pal.add });
+  }
+
+  updateDash(dt) {
+    if (!(this.dashT > 0)) return;
+    this.dashT -= dt;
+    const P = this.player, pal = this.spells.pal('repulse');
+    // ink streaks behind you
+    this.vfx.emit({ pos: P.pos.clone().addScaledVector(P.up, -0.2), sprite: SPRITE.INK, color: this.inkColor(), size: 0.35 * P.scale, size1: 0.05, life: 0.5, alpha: 0.7, add: 0, vel: this.dashDir.clone().multiplyScalar(-4) });
+    if (this.haste) this.vfx.afterimage(P.feet(), P.frame.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), P.yaw)), [1, 1, 1], P.scale, 0.5);
+    // shoulder through whatever is in the way
+    for (const p of this.world.piecesInSphere(P.pos, 1.5 * P.scale)) {
+      if (this.dashHit.has(p) || p.kind === 'planet' || p.dead) continue;
+      this.dashHit.add(p);
+      const hitNpc = p.kind === 'npc';
+      this.world.kick(p, this.dashDir.clone().multiplyScalar(hitNpc ? 14 : 10).addScaledVector(P.up, hitNpc ? 4 : 2.5), new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(6));
+      if (hitNpc || p.volume > 0.5) {
+        this.spells.bigImpact(this.world.pos(p), pal, hitNpc ? 0.07 : 0.05);
+        this.fx.shake(0.3);
+        this.audio.play('hit_heavy_' + Math.floor(Math.random() * 4), { pos: this.world.pos(p), volume: 0.8, rate: 1.1 });
+      }
+    }
+  }
+
+  // a star thrown into the sky becomes the sun: light comes from there now
+  newSun(dir, from) {
+    const was = this.sunAlive;
+    this.sunDir.copy(dir).normalize();
+    this.restoreSun(false);
+    const far = this.camera.position.clone().addScaledVector(this.sunDir, 520);
+    this.vfx.emit({ pos: far, sprite: SPRITE.FLARE, color: [1, 0.98, 0.85], size: 120, size1: 900, life: 1.6, add: 1 });
+    this.vfx.ring(far, this.camera.position.clone().sub(far).normalize(), { color: [1, 0.85, 0.45], radius: 600, life: 2.0, width: 0.06, add: 1 });
+    if (from) this.vfx.burst(from, 60, { sprite: SPRITE.FLAME, color: [1, 0.95, 0.7], color1: [1, 0.5, 0.1], size: 6, size1: 1, speed: 60, life: 1.4, add: 1, drag: 1 });
+    this.fx.impact({ a: new THREE.Vector2(0, 0.5), b: new THREE.Vector2(1, 0.5), color: [1, 0.85, 0.4], dur: 0.16 });
+    this.fx.hitstop(0.2);
+    this.fx.flash([1, 0.97, 0.85], 1);
+    this.fx.shake(1.0); this.fx.chroma(2); this.fx.fov(-10);
+    this.audio.play('sun_ignite', { bus: 'ui', volume: 1, verb: 0.8 });
+    this.audio.play('timeresume', { bus: 'ui', volume: 0.5, rate: 0.6, verb: 1, delay: 0.1 });
+    this.ui.toast(was ? 'Um novo Sol' : 'O Sol renasce', [1, 0.75, 0.3], 'a luz vem de onde você jogou a estrela');
   }
 
   restoreSun(instant = false) {
@@ -265,7 +385,8 @@ class Game {
   makeFx() {
     const game = this;
     return {
-      trauma: 0, impactT: 0, impactDur: 0.1, slashT: 0, flashV: 0, chromaV: 0, fovK: 0, hitstopT: 0, tsTarget: 0, ts: 0, rewindT: 0, lens: null,
+      trauma: 0, impactT: 0, impactDur: 0.1, slashT: 0, flashV: 0, chromaV: 0, fovK: 0, hitstopT: 0, tsTarget: 0, ts: 0, rewindT: 0, lens: null, speedV: 0, hasteV: 0,
+      speed(a) { this.speedV = Math.max(this.speedV, a); },
       shake(a) { this.trauma = Math.min(1.25, this.trauma + a); },
       impact({ a, b, color, dur }) {
         const P = game.post.u;
@@ -293,6 +414,8 @@ class Game {
         this.ts = damp(this.ts, this.tsTarget, 5, dt); P.uTimeStop.value = this.ts;
         this.rewindT = Math.max(0, this.rewindT - dt); P.uRewind.value = Math.min(1, this.rewindT * 2);
         P.uGrimoire.value = game.grimoire.amount;
+        this.speedV = damp(this.speedV, 0, 4, dt); P.uSpeed.value = Math.max(this.speedV, game.haste ? 0.25 + Math.min(0.5, game.player.speed / 40) : 0);
+        this.hasteV = damp(this.hasteV, game.haste ? 1 : 0, 6, dt); P.uHaste.value = this.hasteV;
         if (this.lens) P.uLens.value.set(this.lens.x, this.lens.y, this.lens.r, this.lens.k); else P.uLens.value.w = 0;
       },
     };
@@ -311,6 +434,7 @@ class Game {
       await this.audio.init();
       this.audio.setVolume(this.settings.volume);
       this.ambience = this.audio.play('amb_wind', { loop: true, volume: 0.3, verb: 0 });
+      this.spaceAmb = this.audio.play('space_amb', { loop: true, volume: 0, verb: 0 });
       this.ui.showTitle(false);
       this.ui.showHUD(true);
       this.state = 'play';
@@ -342,11 +466,15 @@ class Game {
         case 'KeyR': this.spells.cast('rewind', {}); this.ui.toast(SPELLS.rewind.name, this.spells.pal('rewind').main); break;
         case 'KeyN': this.newWorld(); this.ui.toast('Novo mundo', null, `semente “${this.seed}”`); break;
         case 'Escape': this.pause(); break;
-        default:
-          if (e.code.startsWith('Digit')) {
-            const i = (parseInt(e.code.slice(5), 10) + 9) % 10;
+        case 'KeyQ': if (!(this.aim.active && (this.aim.spell === 'cut' || this.aim.spell === 'slice'))) this.dash(); break;
+        default: {
+          let i = -1;
+          if (e.code.startsWith('Digit')) i = (parseInt(e.code.slice(5), 10) + 9) % 10;
+          else if (e.code.startsWith('Key')) i = HOTKEYS.indexOf(e.code.slice(3));
+          if (i >= 10 || (i >= 0 && e.code.startsWith('Digit'))) {
             if (HOTBAR[i]) { this.setSelected(HOTBAR[i]); this.audio.play('page', { bus: 'ui', volume: 0.35 }); if (this.aim.active) { this.aim.spell = HOTBAR[i]; this.aim.refresh = 0; } }
           }
+        }
       }
     });
     addEventListener('keyup', (e) => {
@@ -362,6 +490,7 @@ class Game {
         this.grimoire.move(e.movementX, e.movementY, this.locked ? null : { x: e.clientX, y: e.clientY });
       } else if (this.locked || this.dragLook) {
         this.player.look(e.movementX, e.movementY, 0.0022 * this.settings.sens * (1 - 0.45 * this.aim.slow), this.settings.invertY);
+        this.hand.lookImpulse?.(e.movementX, e.movementY);
       }
     });
     addEventListener('mousedown', (e) => {
@@ -434,6 +563,7 @@ class Game {
     if (playing) this.update(dt);
     else this.idle(dt);
     this.post.u.uTime.value = t / 1000;
+    if (this.city) this.world.cullHorizon(this.camera.position);
     this.post.render(this.scene, this.vfx.scene, this.camera);
   }
 
@@ -470,11 +600,54 @@ class Game {
     this.updateSun();
   }
 
+  // day / night from where you stand on the planet, and the climb out into space
+  updateEnv() {
+    const E = this.env, up = this.player.up, cam = this.camera;
+    const { body } = PLANET.attractor(cam.position);
+    const home = body === PLANET;
+    const alt = PLANET.altitude(cam.position);
+    const space = home ? Math.min(1, Math.max(0, (alt - 140) / 320)) : 1;
+    const sunUp = up.dot(this.sunDir);
+    const night = this.state === 'play' ? Math.min(1, Math.max(0, (0.1 - sunUp) / 0.32)) * (1 - space) : 0;
+    // wind on the ground, a deep hum out in space
+    if (Math.abs((E.ambK ?? -1) - space) > 0.02) {
+      E.ambK = space;
+      this.ambience?.setVolume?.(0.3 * (1 - space), 0.3);
+      this.spaceAmb?.setVolume?.(0.55 * space, 0.3);
+    }
+    E.space = space;
+    if (Math.abs(night - E.night) > 0.015 || (night === 0 && E.night !== 0) || (night === 1 && E.night !== 1)) { E.night = night; this.applyLook(); }
+    const sk = this.sky.material.uniforms;
+    sk.uUp.value.copy(up);
+    sk.uSpace.value = space;
+    sk.uStars.value = Math.max(E.lookT || 0, space);
+    sk.uSunDir.value.copy(this.sunDir);
+    this.planets.updateSky(this.sky, cam);
+    // entering / leaving orbit
+    const inSpace = space > 0.6 || !home;
+    if (inSpace !== E.inSpace && this.state === 'play') {
+      E.inSpace = inSpace;
+      if (inSpace && home) { this.ui.toast('Órbita', [0.5, 0.6, 1], 'os outros planetas estão no céu · voe até eles'); this.audio.play('float_drone', { bus: 'ui', volume: 0.5, rate: 0.6 }); }
+    }
+    if (!home && body !== E.body) { E.body = body; this.ui.toast(`Planeta ${body.name}`, null, 'gravidade própria · F para pousar e andar'); this.audio.play('conjure', { bus: 'ui', volume: 0.5, rate: 0.7 }); }
+    if (home) E.body = null;
+    // fog thins out with the air; the view reaches other planets
+    const U = shared.uniforms;
+    if (this.fogBase) { const k = 1 + space * 40; U.uFogNear.value = this.fogBase[0] * k; U.uFogFar.value = this.fogBase[1] * k; }
+    const far = space > 0.02 ? 40000 : 2400;
+    if (far !== E.far) { E.far = far; cam.far = far; cam.near = far > 2400 ? 0.3 : 0.05; cam.updateProjectionMatrix(); }
+    // the sun only lights the side that faces it; the sky light comes from local up
+    const day = space > 0.5 ? 1 : Math.min(1, Math.max(0, (sunUp + 0.12) / 0.2));
+    this.sun.intensity = (this.sunBaseI ?? this.sun.intensity) * Math.max(day, space);
+    this.hemi.position.copy(up);
+  }
+
   updateSun() {
     const p = this.camera.position;
     const snap = 150 / 1024;
     const cx = Math.round(p.x / snap) * snap, cz = Math.round(p.z / snap) * snap;
-    this.sun.position.set(cx + SUN_DIR.x * 200, p.y + SUN_DIR.y * 200, cz + SUN_DIR.z * 200);
+    const sd = this.sunDir;
+    this.sun.position.set(cx + sd.x * 200, p.y + sd.y * 200, cz + sd.z * 200);
     this.sun.target.position.set(cx, p.y, cz);
     this.sky.position.copy(p);
   }
@@ -486,6 +659,7 @@ class Game {
     this.aim.update(dt, this.keys);
     let target = this.grimoire.active && this.settings.slowmo ? 0.18 : 1;
     target = Math.min(target, 1 - 0.88 * this.aim.slow);
+    if (this.haste) target = Math.min(target, 0.12);
     this.hand.setMode(this.grimoire.active ? 'draw' : this.aim.slow > 0.5 ? 'hold' : 'idle');
     this.timeScale = damp(this.timeScale, target, 8, dt);
     let dtW = dt * this.timeScale;
@@ -494,6 +668,9 @@ class Game {
     const dtWorld = frozen ? 0 : dtW;
 
     this.player.update(dt, this.grimoire.active && false ? {} : this.keys);
+    this.updateHaste(dt);
+    this.hand.hasteOn = !!this.haste;
+    this.updateDash(dt);
     this.spells.update(dtWorld, dt);
     this.npcs.update(this.world.rewinding ? 0 : dtWorld, this.camera.position);
     this.world.step(this.world.rewinding ? dt : dtWorld);
@@ -504,9 +681,9 @@ class Game {
     const tr = fx.trauma * fx.trauma;
     if (tr > 0) {
       const tt = performance.now() / 1000;
-      this.camera.rotation.x += (Math.sin(tt * 37.1) + Math.sin(tt * 23.3)) * 0.012 * tr;
-      this.camera.rotation.y += (Math.sin(tt * 31.7) + Math.sin(tt * 19.1)) * 0.012 * tr;
-      this.camera.rotation.z += Math.sin(tt * 29.3) * 0.02 * tr;
+      this.camera.rotateX((Math.sin(tt * 37.1) + Math.sin(tt * 23.3)) * 0.012 * tr);
+      this.camera.rotateY((Math.sin(tt * 31.7) + Math.sin(tt * 19.1)) * 0.012 * tr);
+      this.camera.rotateZ(Math.sin(tt * 29.3) * 0.02 * tr);
       this.hand.shake = Math.max(this.hand.shake, tr);
     }
     const sprintFov = this.player.sprint && this.player.speed > 4 ? 6 : 0;
@@ -515,7 +692,7 @@ class Game {
     this.camera.updateMatrixWorld(true);
 
     this.vfx.syncCamera(this.camera);
-    this.vfx.update(dtWorld, this.camera.position);
+    this.vfx.update(dtWorld, this.camera.position, dt);
     this.hand.update(dt, { speed: this.player.speed, grounded: this.player.grounded || this.player.fly, sprint: this.player.sprint });
     fx.update(dt);
     shared.uniforms.uTime.value = this.world.time;
@@ -534,12 +711,14 @@ class Game {
     }
     this.audio.updateListener(this.camera);
     this.updateSun();
+    this.updateEnv();
 
     this.statT -= dt;
     if (this.statT <= 0) {
       this.statT = 0.3;
       const st = this.world.stats();
-      this.ui.setMode(this.player.fly ? 'Voando' : 'Andando');
+      const pb = PLANET.attractor(this.player.pos).body;
+      this.ui.setMode((this.player.fly ? 'Voando' : 'Andando') + (pb !== PLANET ? ` · ${pb.name}` : this.env.space > 0.6 ? ' · órbita' : ''));
       this.ui.setStats(`${st.dynamic} peças soltas · ${st.pieces} no total · ${this.npcs.stats()} aldeões`);
     }
   }
@@ -547,6 +726,7 @@ class Game {
 
 const game = new Game();
 window.__game = game;
+window.__planet = PLANET;
 game.boot().catch((e) => {
   console.error(e);
   document.getElementById('loading').textContent = 'Erro ao iniciar: ' + e.message;

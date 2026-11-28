@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { MAT, box, hullFromPoints, volumeCentroid, translateFaces } from './convex.js';
 import { RNG } from './rng.js';
 import { SPRITE } from './vfx.js';
+import { PLANET } from './planet.js';
 
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 const AX = new THREE.Vector3(1, 0, 0), AY = new THREE.Vector3(0, 1, 0), AZ = new THREE.Vector3(0, 0, 1);
@@ -121,7 +122,7 @@ export class NPCs {
       const s = this.streets[si];
       i = rng.int(0, s.pts.length - 2);
       P = s.pts[i];
-      if (!avoid || Math.hypot(P[0] - avoid.x, P[1] - avoid.z) > minDist) break;
+      if (!avoid || PLANET.toWorld(P[0], 0, P[1], _v).distanceTo(avoid) > minDist) break;
     }
     const s = this.streets[si];
     const plan = villager(rng);
@@ -133,7 +134,7 @@ export class NPCs {
       x: P[0], z: P[1], y: this.city.heightAt(P[0], P[1]), yaw: 0,
       speed: rng.range(1.0, 1.5) * (plan.S < 0.85 ? 1.15 : 1), phase: rng.range(0, 6.28),
       pause: rng.chance(0.3) ? rng.range(1, 6) : 0, fear: 0, from: new THREE.Vector3(), vel: new THREE.Vector3(),
-      look: rng.range(-0.4, 0.4),
+      look: rng.range(-0.4, 0.4), wp: new THREE.Vector3(), wvel: new THREE.Vector3(), scale: 1,
     };
     if (npc.dir < 0) npc.i = Math.min(s.pts.length - 1, npc.i + 1);
     const seed = rng.next();
@@ -145,7 +146,7 @@ export class NPCs {
       const j = plan.joints[part.joint];
       const off = new THREE.Vector3(c[0] - j[0], c[1] - j[1], c[2] - j[2]);
       const p = W.addPiece({
-        faces: part.faces, pos: new THREE.Vector3(npc.x + c[0], npc.y + c[1], npc.z + c[2]), quat: new THREE.Quaternion(),
+        faces: part.faces, pos: PLANET.toWorld(npc.x, npc.y + c[1], npc.z), quat: PLANET.frame(npc.x, npc.z),
         building: B, kinematic: true, volume: vc.volume, seed,
       });
       npc.parts.push({ p, joint: part.joint, off });
@@ -162,28 +163,58 @@ export class NPCs {
     npc.dead = true;
     npc.deadT = 0;
     const g = this.g;
+    const up = PLANET.up(npc.wp);
     for (const { p } of npc.parts) {
       if (p.dead) continue;
-      p.body.setLinvel({ x: npc.vel.x, y: npc.vel.y + 0.6, z: npc.vel.z }, true);
+      p.body.setLinvel({ x: npc.wvel.x + up.x * 0.6, y: npc.wvel.y + up.y * 0.6, z: npc.wvel.z + up.z * 0.6 }, true);
       p.body.setAngvel({ x: (Math.random() - 0.5) * 3, y: (Math.random() - 0.5) * 2, z: (Math.random() - 0.5) * 3 }, true);
     }
-    _v.set(npc.x, npc.y + 1.1, npc.z);
+    PLANET.toWorld(npc.x, npc.y + 1.1 * npc.plan.S * npc.scale, npc.z, _v);
     // ink, not blood: a splash of the drawing's own ink
     const ink = g.inkColor?.() || [0.1, 0.1, 0.1];
     g.vfx.burst(_v.clone(), 14, { sprite: SPRITE.INK, color: ink, size: 0.35, size1: 0.12, life: 0.9, speed: 5, up: 0.6, alpha: 0.9, add: 0, grav: 9, radius: 0.4 });
-    g.vfx.emit({ pos: _v.clone(), sprite: SPRITE.HATCHPUFF, color: ink, size: 0.6, size1: 2.0, life: 1.0, alpha: 0.35, add: 0, vel: new THREE.Vector3(0, 0.6, 0) });
+    g.vfx.emit({ pos: _v.clone(), sprite: SPRITE.HATCHPUFF, color: ink, size: 0.6, size1: 2.0, life: 1.0, alpha: 0.35, add: 0, vel: up.clone().multiplyScalar(0.6) });
     g.audio?.play('ink_splash', { pos: _v.clone(), volume: 0.7, vary: 0.15, cat: 'impact', max: 4 });
     this.alarm(_v, 26, 1.0);
   }
 
+  // Encolher / Aumentar on a villager: rebuild each body part at the new size, same pose
+  rescale(npc, k) {
+    if (npc.dead) return;
+    const W = this.world;
+    const S = Math.max(0.15, Math.min(6, npc.scale * k)) / npc.scale;
+    if (Math.abs(S - 1) < 1e-3) return;
+    npc.scale *= S;
+    for (const j of Object.values(npc.plan.joints)) { j[0] *= S; j[1] *= S; j[2] *= S; }
+    npc.plan.S *= S;
+    for (const part of npc.parts) {
+      const p = part.p;
+      if (p.dead) continue;
+      const faces = p.faces.map((f) => ({ ...f, v: f.v.map((v) => [v[0] * S, v[1] * S, v[2] * S]), t: (f.t || f.v).map((v) => [v[0], v[1], v[2]]) }));
+      const np = W.addPiece({ faces, pos: W.pos(p), quat: W.quat(p), building: npc.B, kinematic: true, volume: p.volume * S * S * S, seed: p.seed });
+      W.removePiece(p);
+      part.p = np;
+      part.off.multiplyScalar(S);
+    }
+    npc.speed *= Math.sqrt(S);
+    this.pose(npc, 0);
+  }
+
   // anyone near pos runs away from it
   alarm(pos, radius, strength = 1) {
+    let gasped = false;
     for (const n of this.list) {
       if (n.dead) continue;
-      const d = Math.hypot(n.x - pos.x, n.z - pos.z);
+      const d = n.wp.distanceTo(pos);
       if (d > radius) continue;
+      // the first villager to notice gasps (not too often)
+      const now = performance.now();
+      if (!gasped && n.fear <= 0 && now - (this.lastGasp || 0) > 2500) {
+        gasped = true; this.lastGasp = now;
+        this.g.audio?.play('gasp', { pos: n.wp.clone(), volume: 0.75, vary: 0.12, ref: 10, cat: 'gasp', max: 2 });
+      }
       const f = strength * (1 - d / radius) * 1.6 + 0.5;
-      if (f > n.fear) { n.fear = Math.min(8, f * 5); n.from.copy(pos); n.pause = 0; }
+      if (f > n.fear) { const fl = PLANET.toFlat(pos); n.fear = Math.min(8, f * 5); n.from.set(fl.x, 0, fl.z); n.pause = 0; }
     }
   }
 
@@ -207,7 +238,7 @@ export class NPCs {
       }
       // a part may have been removed (culled, fell through): treat the villager as gone
       if (n.parts.some((q) => q.p.dead)) { this.world.activate(n.parts.find((q) => !q.p.dead)?.p); n.dead = true; continue; }
-      const far = camPos && (Math.abs(n.x - camPos.x) + Math.abs(n.z - camPos.z) > 160);
+      const far = camPos && n.wp.distanceToSquared(camPos) > 160 * 160;
       if (far && (n.skip = ((n.skip || 0) + 1) % 4)) { n.acc = (n.acc || 0) + dt; continue; }
       const step = dt + (n.acc || 0); n.acc = 0;
       this.walk(n, step);
@@ -309,7 +340,9 @@ export class NPCs {
       shR: scared ? [-2.5 + Math.sin(t * 15) * 0.35, 0, 0.3] : [sw * amp * 0.8, 0, 0.06 + (!moving ? Math.sin(t * 2.1 + n.look * 5) * 0.08 : 0)],
       neck: [scared ? -0.2 : 0, moving ? 0 : Math.sin(t * 0.7 + n.look * 7) * 0.5, 0],
     };
-    const base = _q2.setFromAxisAngle(AY, n.yaw);
+    const base = PLANET.frame(n.x, n.z, _q2).multiply(new THREE.Quaternion().setFromAxisAngle(AY, n.yaw));
+    const origin = PLANET.toWorld(n.x, n.y, n.z, n.wp);
+    n.wvel.copy(n.vel).applyQuaternion(PLANET.frame(n.x, n.z));
     const J = n.plan.joints;
     for (const part of n.parts) {
       const p = part.p;
@@ -334,7 +367,7 @@ export class NPCs {
       }
       _v2.y += bob;
       _v.copy(part.off).applyQuaternion(q).add(_v2);
-      _v.applyQuaternion(base).add(_v2.set(n.x, n.y, n.z));
+      _v.applyQuaternion(base).add(origin);
       const wq = base.clone().multiply(q);
       p.body.setNextKinematicTranslation(_v);
       p.body.setNextKinematicRotation(wq);

@@ -3,6 +3,7 @@
 // All VFX materials leave the alpha channel untouched (it carries outline data).
 import * as THREE from 'three';
 import { makeAtlas, makeBrush, SPRITE } from './textures.js';
+import { PLANET } from './planet.js';
 
 export { SPRITE };
 
@@ -108,7 +109,13 @@ class Particles {
         p.vx += (-dz / d) * f * 0.6 * dt; p.vz += (dx / d) * f * 0.6 * dt;
       }
       const dr = Math.exp(-p.drag * dt);
-      p.vx *= dr; p.vy = p.vy * dr - p.grav * dt; p.vz *= dr;
+      p.vx *= dr; p.vy *= dr; p.vz *= dr;
+      if (p.grav) {
+        // falls toward the planet's centre
+        const gx = PLANET.C.x - p.x, gy = PLANET.C.y - p.y, gz = PLANET.C.z - p.z;
+        const gl = p.grav * dt / (Math.sqrt(gx * gx + gy * gy + gz * gz) || 1);
+        p.vx += gx * gl; p.vy += gy * gl; p.vz += gz * gl;
+      }
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.rot += p.spin * dt;
       L[w++] = p;
@@ -233,6 +240,37 @@ export class VFX {
       this.lights.push(l);
     }
     this.ringGeo = new THREE.RingGeometry(0.82, 1, 64, 1);
+    // Velocidade Divina: coloured after-images of your body left along the path
+    const body = new THREE.CapsuleGeometry(0.3, 0.8, 3, 10);
+    body.translate(0, 0.72, 0);
+    const head = new THREE.SphereGeometry(0.19, 12, 8);
+    head.translate(0, 1.55, 0);
+    const armL = new THREE.CapsuleGeometry(0.08, 0.55, 2, 6); armL.rotateZ(0.35); armL.translate(-0.42, 0.95, 0);
+    const armR = new THREE.CapsuleGeometry(0.08, 0.55, 2, 6); armR.rotateZ(-0.35); armR.translate(0.42, 0.95, 0.08);
+    this.ghostGeos = [body, head, armL, armR];
+    this.ghosts = [];
+    for (let i = 0; i < 48; i++) {
+      const mat = vfxBlend(new THREE.ShaderMaterial({
+        uniforms: { uColor: { value: new THREE.Color() }, uA: { value: 0 } },
+        vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position,1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
+        fragmentShader: 'uniform vec3 uColor; uniform float uA; varying vec3 vN; varying vec3 vV; void main(){ float rim = pow(1.0 - abs(dot(vN, vV)), 1.6); float a = uA * (0.25 + rim * 0.9); gl_FragColor = vec4(uColor * a * 1.4, a * 0.4); }',
+      }));
+      const grp = new THREE.Group();
+      for (const g of this.ghostGeos) grp.add(new THREE.Mesh(g, mat));
+      grp.visible = false;
+      grp.userData = { life: 0, max: 1, mat };
+      this.scene.add(grp);
+      this.ghosts.push(grp);
+    }
+    this.ghostNext = 0;
+  }
+
+  afterimage(pos, quat, color, scale = 1, life = 0.9) {
+    const g = this.ghosts[this.ghostNext++ % this.ghosts.length];
+    g.position.copy(pos); g.quaternion.copy(quat); g.scale.setScalar(scale);
+    g.userData.life = 0; g.userData.max = life;
+    g.userData.mat.uniforms.uColor.value.setRGB(...color);
+    g.visible = true;
   }
 
   syncCamera(camera) {
@@ -246,7 +284,7 @@ export class VFX {
   burst(pos, n, o) {
     for (let i = 0; i < n; i++) {
       const d = new THREE.Vector3(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1);
-      if (o.up) d.y = Math.abs(d.y) + o.up;
+      if (o.up) { const u = PLANET.up(pos); const k = d.dot(u); d.addScaledVector(u, Math.abs(k) - k + o.up); }
       if (o.dir) d.multiplyScalar(o.cone ?? 0.6).add(o.dir);
       d.normalize().multiplyScalar((o.speed ?? 5) * (0.35 + Math.random() * 0.65));
       const jitter = o.radius ? new THREE.Vector3((Math.random() - 0.5) * o.radius, (Math.random() - 0.5) * o.radius, (Math.random() - 0.5) * o.radius) : null;
@@ -383,9 +421,16 @@ export class VFX {
     this.holes = this.holes.filter((x) => x !== h);
   }
 
-  update(dt, eye) {
+  update(dt, eye, dtReal = dt) {
     this.time += dt;
     this.particles.update(dt);
+    for (const g of this.ghosts) {
+      if (!g.visible) continue;
+      g.userData.life += dtReal;
+      const k = 1 - g.userData.life / g.userData.max;
+      if (k <= 0) { g.visible = false; continue; }
+      g.userData.mat.uniforms.uA.value = k * k;
+    }
     for (const l of this.lights) {
       if (l.intensity <= 0) continue;
       l.userData.life += dt;

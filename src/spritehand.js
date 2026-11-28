@@ -30,6 +30,8 @@ const GESTURES = {
   pinch: [['pinch', 0, 0.7]],
   snap: [['pinch', 0, 0.16], ['open', 0, 0.4]],
   two: run('teleport', 0.08, 0.3),
+  grow: run('gravity', 0.08, 0.35),
+  run: run('teleport', 0.05, 0.25),
   point: [['point', 0, 0.3]],
   knife: [['point', 0, 0.2]],
 };
@@ -50,6 +52,10 @@ const SPELL_SEQ = {
   rewind: run('rewind', 0.07, 0.4),
   dispel: run('dispel', 0.07, 0.3),
   shield: run('shield', 0.07, 0.3),
+  slice: [['slash', 2, 0.04], ['slash', 3, 0.04], ['slash', 4, 0.16]],
+  pierce: [['thunder', 0, 0.05], ['thunder', 1, 0.05], ['lightning', 3, 0.3]],
+  haste: run('teleport', 0.05, 0.25),
+  scale: run('gravity', 0.08, 0.35),
 };
 
 export class SpriteHand {
@@ -80,7 +86,10 @@ export class SpriteHand {
       uPaper: shared.uniforms.uPaper, uInk: shared.uniforms.uInk,
       uSkinTone: shared.uniforms.uSkinTone, uSkinGlow: shared.uniforms.uSkinGlow, uSkinPattern: shared.uniforms.uSkinPattern,
       uFlash: { value: 0 }, uFlashColor: { value: new THREE.Color(0.7, 0.4, 1) },
+      uEcho: { value: new THREE.Vector2() }, uEchoK: { value: 0 },
     };
+    this.lookV = new THREE.Vector2();
+    this.echoK = 0;
     this.material = new THREE.ShaderMaterial({
       uniforms: this.u, vertexShader: VERT, fragmentShader: FRAG,
       // opaque: writes the nearest depth and a constant outline id, so the scene's ink outlines
@@ -148,6 +157,9 @@ export class SpriteHand {
   }
 
   setVisible(v) { this.visible = v; }
+
+  // mouse-look motion in pixels; the hand's echoes trail behind it
+  lookImpulse(dx, dy) { this.lookV.x += dx; this.lookV.y += dy; }
   setMode(m) { this.mode = m; }
 
   // same signature as the 3D hand: map the old pose names onto drawn clips
@@ -247,6 +259,15 @@ export class SpriteHand {
     U.uArm.value.set(f.arm[0], f.arm[1]);
     U.uExit.value.set(f.exit[0], f.exit[1]);
     U.uOn.value = this.visible ? 1 : 0;
+    // echoes: smoothed look speed (godly speed always shows them, fast turns a little)
+    this.lookSm = this.lookSm || new THREE.Vector2();
+    this.lookSm.lerp(this.lookV.multiplyScalar(1 / Math.max(dt, 1e-3)), 1 - Math.exp(-10 * dt));
+    this.lookV.set(0, 0);
+    const hasteOn = this.hasteOn ? 1 : 0;
+    this.echoK = damp(this.echoK, Math.max(hasteOn, Math.min(1, this.lookSm.length() / 2500) * 0.6), 8, dt);
+    U.uEchoK.value = this.echoK;
+    const ek = (res.y / 900) * (hasteOn ? 0.018 : 0.012);
+    U.uEcho.value.set(this.lookSm.x * ek + (hasteOn ? 6 : 0) * (res.y / 900), this.lookSm.y * ek);
     U.uFlash.value = this.flash;
     const tp = anchor === 'tip' ? f.tips.u : f.tips.ul;
     this.tipPx = this.uvToPx(tp[0], tp[1]);
@@ -285,6 +306,8 @@ uniform vec2 uAtlas, uPos, uSize, uAnchor, uRot, uArm, uExit, uRes;
 uniform vec4 uFrame;
 uniform float uBoil, uOn, uSkinTone, uSkinPattern, uFlash;
 uniform vec3 uPaper, uInk, uSkinGlow, uFlashColor;
+uniform vec2 uEcho;
+uniform float uEchoK;
 
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -331,10 +354,28 @@ void main() {
   vec2 uv = toUV(px + bo * 3.0 * (uRes.y / 900.0));
   float ok;
   vec2 suv = extend(uv, ok);
-  if (ok < 0.5) discard;
+  vec4 s = ok > 0.5 ? tap(suv) : vec4(0.0);
   bool ext = any(notEqual(suv, uv));
-  vec4 s = tap(suv);
-  if (s.a < 0.5) discard;
+  if (s.a < 0.5) {
+    // after-images: the drawing repeated a few steps behind, in electric colours
+    if (uEchoK > 0.01) {
+      for (int i = 1; i <= 3; i++) {
+        float fi = float(i);
+        float eok;
+        vec2 euv = extend(toUV(px + uEcho * fi * 3.0), eok);
+        if (eok < 0.5) continue;
+        vec4 e = tap(euv);
+        if (e.a > 0.5) {
+          vec3 ec = i == 1 ? vec3(0.1, 1.0, 0.95) : i == 2 ? vec3(1.0, 0.2, 0.85) : vec3(1.0, 0.95, 0.2);
+          float a = uEchoK * (1.0 - fi * 0.22);
+          if (h21(floor(px / 3.0) + fi) > a) continue;
+          gl_FragColor = vec4(mix(uPaper, ec, 0.75) * (0.7 + 0.3 * smoothstep(0.3, 0.7, e.r)), 6.5);
+          return;
+        }
+      }
+    }
+    discard;
+  }
   // traced pen lines (R), smoothed tone (G), original drawing (B)
   float wob = n2(px / 7.0 + uBoil * 5.1);
   float lineW = 0.56 + (wob - 0.5) * 0.12;

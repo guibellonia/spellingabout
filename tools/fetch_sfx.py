@@ -12,7 +12,8 @@ IDS = """420674 370204 441666 428073 639429 222521 222517 843339 202877 568574 4
 235968 251759 132929 431174 215162 685253 263595 221528 418194 422623 452645 399656 512471 136542 189630
 536741 75329 446010 259300 255111 457531 351408 188033 181889 372876 453391 150950 504626 82610 257518
 212143 410335 512217 264981 136778 683101 397548 172631 179365 397596 332058 443293 66780 569510 721600
-712918 117136""".split()
+712918 117136
+332820 651108 610562 186374 203281 879263 877978 730959 253327 876917 870684 680836 130387 264376 880771""".split()
 H = {"User-Agent": "Mozilla/5.0 (sfx fetch)"}
 
 def get(sid, outdir):
@@ -29,7 +30,10 @@ def get(sid, outdir):
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "sfx_src"
     os.makedirs(out, exist_ok=True)
+    mp = os.path.join(out, "meta.json")
+    meta = json.load(open(mp)) if os.path.exists(mp) else {}
+    todo = [s for s in IDS if s not in meta or not os.path.exists(os.path.join(out, s + ".mp3"))]
     with cf.ThreadPoolExecutor(8) as ex:
-        meta = dict(ex.map(lambda s: get(s, out), IDS))
-    json.dump(meta, open(os.path.join(out, "meta.json"), "w"), indent=1)
+        meta.update(dict(ex.map(lambda s: get(s, out), todo)))
+    json.dump(meta, open(mp, "w"), indent=1)
     print(f"fetched {len(meta)} CC0 sources into {out}")

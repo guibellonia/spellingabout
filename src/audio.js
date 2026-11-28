@@ -11,6 +11,7 @@ const FILES = [
   'hit_stone_0', 'hit_stone_1', 'hit_stone_2', 'hit_stone_3', 'hit_stone_4',
   'hit_heavy_0', 'hit_heavy_1', 'hit_heavy_2', 'hit_heavy_3', 'hit_wood_0', 'hit_wood_1',
   'crumble_0', 'crumble_1', 'crumble_2', 'collapse', 'amb_wind',
+  'dash', 'haste_in', 'haste_loop', 'haste_out', 'pierce', 'scale_grow', 'scale_shrink', 'sun_ignite', 'planet_crack', 'gasp', 'space_amb',
 ];
 
 export class Audio {

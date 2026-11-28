@@ -3,10 +3,11 @@
 // Q / E or the mouse wheel rotate the cut (or resize black hole / monolith); right click cancels.
 import * as THREE from 'three';
 import { Ribbon } from './vfx.js';
-import { SPELLS } from './spells.js';
+import { SPELLS, SCALE_STEPS, STAR_SIZE } from './spells.js';
 
-const INSTANT = new Set(['timestop', 'rewind']);
-const ADJUST_SIZE = new Set(['blackhole', 'monolith']);
+const INSTANT = new Set(['timestop', 'rewind', 'haste']);
+// the wheel resizes these (bigger = more damage; a fireball at the top is a star)
+const ADJUST_SIZE = new Set(['blackhole', 'monolith', 'fireball', 'ice', 'pierce']);
 
 function blend(mat) {
   mat.blending = THREE.CustomBlending;
@@ -28,6 +29,7 @@ export class Aim {
     this.slow = 0; // 0..1, how much aim slow motion is in effect
     this.angle = 0.6; // cut angle on screen (radians)
     this.size = 0.3;
+    this.scaleIdx = 2;
     this.tall = false;
     this.spell = null;
     this.refresh = 0;
@@ -103,9 +105,9 @@ export class Aim {
   }
 
   // NDC endpoints of the aimed cut, through the crosshair at `angle`
-  cutNDC() {
+  cutNDC(frac = 0.6) {
     const W = innerWidth, H = innerHeight;
-    const L = 0.6 * Math.hypot(W, H);
+    const L = frac * Math.hypot(W, H);
     const dx = (Math.cos(this.angle) * L) / (W / 2), dy = (Math.sin(this.angle) * L) / (H / 2);
     return { a: new THREE.Vector2(-dx, -dy), b: new THREE.Vector2(dx, dy) };
   }
@@ -131,6 +133,8 @@ export class Aim {
     const g = this.g;
     const c = { dir: g.camera.getWorldDirection(new THREE.Vector3()), size: this.size, tall: this.tall, source: 'aim' };
     if (this.spell === 'cut') { const e = this.cutNDC(); c.ndcA = e.a; c.ndcB = e.b; }
+    if (this.spell === 'slice') { const e = this.cutNDC(0.16); c.ndcA = e.a; c.ndcB = e.b; }
+    if (this.spell === 'scale') c.factor = SCALE_STEPS[this.scaleIdx];
     return c;
   }
 
@@ -160,11 +164,24 @@ export class Aim {
 
   wheel(dy) {
     if (!this.active) return false;
-    if (this.spell === 'cut') this.angle += Math.sign(dy) * 0.13;
-    else if (ADJUST_SIZE.has(this.spell)) this.size = Math.max(0.05, Math.min(0.8, this.size - Math.sign(dy) * 0.05));
-    else return true;
+    let rate = 1.5;
+    if (this.spell === 'cut' || this.spell === 'slice') this.angle += Math.sign(dy) * 0.13;
+    else if (ADJUST_SIZE.has(this.spell)) {
+      const was = this.size;
+      this.size = Math.max(0.05, Math.min(1, this.size - Math.sign(dy) * 0.05));
+      rate = 0.8 + this.size * 1.2;
+      if (this.spell === 'fireball' && was < STAR_SIZE && this.size >= STAR_SIZE) {
+        this.g.audio.play('charge', { bus: 'ui', volume: 0.7, rate: 0.5 });
+        this.g.fx.flash([1, 0.85, 0.5], 0.25); this.g.fx.shake(0.2);
+      }
+    } else if (this.spell === 'scale') {
+      this.scaleIdx = Math.max(0, Math.min(SCALE_STEPS.length - 1, this.scaleIdx - Math.sign(dy)));
+      rate = SCALE_STEPS[this.scaleIdx] > 1 ? 0.7 : 1.8;
+    } else return true;
     this.refresh = 0;
-    this.g.audio.play('ink_tick', { bus: 'ui', volume: 0.25, rate: 1.5 });
+    this.g.audio.play('ink_tick', { bus: 'ui', volume: 0.3, rate });
+    // the hand flexes a little with every notch
+    this.g.hand.kick = Math.max(this.g.hand.kick, 0.25);
     return true;
   }
 
@@ -193,8 +210,8 @@ export class Aim {
 
     // post-process cut line
     const P = g.post.u;
-    if (this.spell === 'cut') {
-      const e = this.cutNDC();
+    if (this.spell === 'cut' || this.spell === 'slice') {
+      const e = this.cutNDC(this.spell === 'slice' ? 0.16 : 0.6);
       P.uAim.value = this.slow;
       P.uAimA.value.set(e.a.x * 0.5 + 0.5, e.a.y * 0.5 + 0.5);
       P.uAimB.value.set(e.b.x * 0.5 + 0.5, e.b.y * 0.5 + 0.5);
@@ -216,10 +233,13 @@ export class Aim {
       const tr = p.body.translation(), ro = p.body.rotation();
       m.position.set(tr.x, tr.y, tr.z); m.quaternion.set(ro.x, ro.y, ro.z, ro.w);
     }
-    const label = this.spell === 'cut' ? `${Math.round(((this.angle * 180) / Math.PI) % 180)}°`
+    const star = this.preview?.star;
+    const label = this.spell === 'cut' || this.spell === 'slice' ? `${Math.round(((this.angle * 180) / Math.PI) % 180)}°`
+      : star ? (star === 'sun' ? '☀ estrela: jogue no céu para criar um novo Sol' : '☀ estrela: cataclismo no chão')
+      : this.spell === 'scale' ? `${SCALE_STEPS[this.scaleIdx] > 1 ? 'aumentar' : 'encolher'} ×${SCALE_STEPS[this.scaleIdx]}${this.preview?.self ? ' · você' : ''}`
       : ADJUST_SIZE.has(this.spell) ? `tamanho ${Math.round(this.size * 100)}` : '';
     g.sky.material.uniforms.uSunTarget.value = this.preview?.sun ? this.slow : 0;
-    g.ui.aimHint(SPELLS[this.spell].name, (this.preview?.sun ? '☀ o Sol! · ' : '') + label, this.preview?.pieces.length || 0, this.spell === 'cut' || ADJUST_SIZE.has(this.spell));
+    g.ui.aimHint(SPELLS[this.spell].name, (this.preview?.sun ? '☀ o Sol! · ' : '') + label, this.preview?.pieces.length || 0, this.spell === 'cut' || this.spell === 'slice' || this.spell === 'scale' || ADJUST_SIZE.has(this.spell));
   }
 
   rebuild() {
@@ -269,6 +289,6 @@ export class Aim {
     this.box.visible = !!pv.box;
     if (pv.box) { this.box.position.copy(pv.box.pos); this.box.scale.set(pv.box.s, pv.box.s, pv.box.s); }
     this.ghost.visible = !!pv.ghost;
-    if (pv.ghost) this.ghost.position.copy(pv.ghost).add(new THREE.Vector3(0, 0.9, 0));
+    if (pv.ghost) { this.ghost.position.copy(pv.ghost).addScaledVector(this.g.player.up, 0.9); this.ghost.quaternion.copy(this.g.player.frame); }
   }
 }

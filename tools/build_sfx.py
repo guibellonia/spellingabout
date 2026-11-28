@@ -202,6 +202,62 @@ DESIGN = {
         L("712918", 0.0, 3.0, -4, delay=300, fout=1.0),
     ], -0.8, ""),
 
+    # ---------------------------------------------------------------- DASH / VELOCIDADE DIVINA
+    "dash": ([
+        L("877978", 0.1, 0.7, 0, fout=0.25),                              # fast pass-by
+        L("730959", 17.4, 1.5, -4, rate=1.3, fout=0.5),                   # heavy whoosh body
+        L("428073", 0.0, 1.2, -12, rate=1.4, fout=0.6),                   # sub thump
+    ], -2.0, ""),
+    "haste_in": ([
+        L("680836", 11.4, 0.9, 0, fout=0.3),                              # tape stop: the world slows down
+        L("130387", 2.4, 1.6, -6, rate=1.3, fin=0.1, fout=0.6),          # reversed cymbal swell
+        L("332820", 1.45, 0.45, -2, delay=320, rate=0.8, fx="lowpass=f=900"),  # one heavy heartbeat
+        L("428073", 0.0, 2.0, -6, delay=260, fout=1.0),                   # sub drop
+    ], -1.2, ""),
+    "haste_loop": ([
+        L("332820", 0.0, 6.0, 0, rate=0.72, fx="lowpass=f=700,highpass=f=30"),  # slowed heartbeat
+    ], -7.0, ""),
+    "haste_out": ([
+        L("680836", 11.4, 0.9, 0, reverse=True, fin=0.2),                # tape spinning back up
+        L("877978", 0.1, 0.7, -3, rate=1.25, delay=380, fout=0.25),
+        L("880771", 0.0, 0.65, -8, delay=520, rate=1.2),                  # sparkle as time snaps back
+    ], -1.5, ""),
+
+    # ---------------------------------------------------------------- PERFURAÇÃO / ESCALA / ESTRELA / PLANETAS
+    "pierce": ([
+        L("610562", 0.0, 1.2, -4, rate=2.0, fout=0.1),                    # quick charge
+        L("651108", 0.5, 1.6, 0, delay=280, fout=0.8),                    # energy beam
+        L("222517", 0.0, 1.6, -4, delay=280, rate=1.2, fx="lowpass=f=900", fout=0.8),  # weight
+        L("402818", 0.0, 1.5, -10, delay=290, rate=1.3, fx="highpass=f=800", fout=0.6),
+    ], -1.0, ""),
+    "scale_grow": ([
+        L("876917", 11.4, 1.0, 0, rate=0.55, fout=0.4),                   # rubber stretch, pitched way down
+        L("203281", 2.0, 1.8, -5, fin=0.2, fout=0.8),                     # rumble
+        L("880771", 0.0, 0.65, -10, rate=0.6, delay=150),
+    ], -1.5, ""),
+    "scale_shrink": ([
+        L("876917", 12.6, 0.8, 0, rate=1.7, fout=0.2),                    # stretch, pitched up
+        L("880771", 0.0, 0.65, -4, rate=1.3, delay=90),                   # sparkle
+        L("253327", 18.9, 0.7, -8, rate=2.0, fout=0.2),
+    ], -2.0, ""),
+    "sun_ignite": ([
+        L("879263", 0.0, 4.5, 0, rate=0.8, fout=2.0),                     # boom with rumble
+        L("186374", 1.0, 4.0, -1, rate=0.6, fin=0.05, fout=1.5),          # bonfire whoosh, made huge
+        L("880771", 0.0, 0.65, -9, rate=0.5, delay=120),
+        L("639429", 0.0, 3.0, -9, delay=300, rate=0.9, fx="highpass=f=2000", fout=1.5),  # glassy shimmer
+    ], -0.6, ""),
+    "planet_crack": ([
+        L("879263", 0.0, 4.5, 0, rate=0.6, fout=2.0),
+        L("222521", 0.0, 3.2, -3, rate=0.6, fout=1.2),                    # stone cracking, slowed to world size
+        L("203281", 5.0, 6.0, -2, delay=500, fin=0.5, fout=3.0),          # long rumble
+    ], -0.8, ""),
+    "gasp": ([
+        L("264376", 0.05, 1.7, 0, fout=0.5),
+    ], -4.0, ""),
+    "space_amb": ([
+        L("870684", 10.0, 30.0, 0, fx="lowpass=f=1200"),
+    ], -9.0, ""),
+
     # ---------------------------------------------------------------- AMBIENCE
     "amb_wind": ([
         L("117136", 2.0, 40.0, 0, fx="lowpass=f=5000"),
@@ -209,8 +265,16 @@ DESIGN = {
 }
 
 
+# loudness targets (LUFS) so variants of one family sit at the same level, and nothing shouts
+LUFS = {
+    **{f"hit_stone_{i}": -21.0 for i in range(5)}, **{f"hit_heavy_{i}": -15.5 for i in range(4)},
+    **{f"hit_wood_{i}": -17.5 for i in range(2)}, **{f"crumble_{i}": -18.5 for i in range(3)},
+    "pierce": -10.5, "cut_slash": -10.0, "explosion": -9.0, "dash": -15.0, "scale_grow": -15.5, "scale_shrink": -15.5,
+    "gasp": -17.0, "grimoire_in": -21.0, "grimoire_out": -21.0, "page": -21.0,
+}
+
 # loops: name -> crossfade seconds (their layers must not fade at the ends)
-LOOPS = {"ink_draw": 0.4, "blackhole_loop": 1.0, "tick_loop": 0.05, "amb_wind": 3.0}
+LOOPS = {"ink_draw": 0.4, "blackhole_loop": 1.0, "tick_loop": 0.05, "amb_wind": 3.0, "haste_loop": 0.3, "space_amb": 3.0}
 
 
 def build(name, layers, peak, master):
@@ -248,15 +312,32 @@ def build(name, layers, peak, master):
                          capture_output=True, text=True).stderr
     mx = float(out.split("max_volume:")[1].split("dB")[0])
     gain = peak - mx
+    if name in LUFS:
+        eb = subprocess.run(["ffmpeg", "-hide_banner", "-i", tmp, "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True).stderr
+        lufs = float(eb.split("I:")[-1].split("LUFS")[0])
+        gain = min(LUFS[name] - lufs, -1.0 - mx)  # hit the loudness target, never above -1 dBFS
     dst = os.path.join(OUT, name + ".mp3")
     af = f"volume={gain}dB"
-    if name not in LOOPS:  # trim trailing silence only
+    if name not in LOOPS:
+        # no dead air before the hit (reads as lag), none after it either
+        af += f",silenceremove=start_periods=1:start_threshold={min(-30.0, mx + gain - 30.0):.1f}dB:start_silence=0.004"
         af += ",areverse,silenceremove=start_periods=1:start_threshold=-65dB,areverse"
     tmp2 = tempfile.mktemp(suffix=".wav")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tmp, "-af", af, "-ac", "2", "-ar", "44100", "-c:a", "pcm_f32le", tmp2], check=True)
     if name in LOOPS:
         make_loop(tmp2, LOOPS[name])
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tmp2, "-b:a", "160k", dst], check=True)
+    # mp3 overshoots the PCM peak: check the decoded file and pull it down if it would clip
+    for _ in range(2):
+        chk = subprocess.run(["ffmpeg", "-hide_banner", "-i", dst, "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
+        pk = float(chk.split("max_volume:")[1].split("dB")[0])
+        if pk <= -0.6:
+            break
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tmp2, "-af", f"volume={-0.9 - pk}dB", "-b:a", "160k", dst + ".tmp.mp3"], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", dst + ".tmp.mp3", "-c", "copy", dst], check=True)
+        os.remove(dst + ".tmp.mp3")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tmp2, "-af", f"volume={-0.9 - pk}dB", "-c:a", "pcm_f32le", tmp2 + ".w.wav"], check=True)
+        os.replace(tmp2 + ".w.wav", tmp2)
     os.remove(tmp); os.remove(tmp2)
     return dst
 

@@ -137,7 +137,8 @@ export class Grimoire {
       dir: g.spells.rayFromNDC(spellId === 'cut' || spellId === 'blackhole' || spellId === 'monolith' ? ndcC : new THREE.Vector2(0, 0)),
     };
     // directional spells fire where the glyph was drawn; the rest at the crosshair
-    if (['fireball', 'ice', 'lightning', 'meteor', 'blink', 'repulse'].includes(spellId)) ctx.dir = g.spells.rayFromNDC(ndcC);
+    if (['fireball', 'ice', 'lightning', 'meteor', 'blink', 'repulse', 'pierce', 'scale'].includes(spellId)) ctx.dir = g.spells.rayFromNDC(ndcC);
+    if (spellId === 'pierce' || spellId === 'scale') ctx.size = g.aim.size;
     if (g.spells.cast(spellId, ctx)) g.setSelected(spellId);
     if (spellId === 'cut') g.aim.setAngleFromNDC(ctx.ndcA, ctx.ndcB);
   }

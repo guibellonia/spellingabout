@@ -6,10 +6,12 @@ import {
   MAT, volumeCentroid, translateFaces, sliceFaces, fractureFaces, facesToGeometry, uniquePoints, radiusOf,
 } from './convex.js';
 import { RNG } from './rng.js';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { PLANET } from './planet.js';
 
 const CHUNK = 36;
 const MAX_DYNAMIC = 1300;
-const DENSITY = { stone: 2.3, wood: 0.9, foliage: 0.35, cloud: 0.05, npc: 1.0 };
+const DENSITY = { stone: 2.3, wood: 0.9, foliage: 0.35, cloud: 0.05, npc: 1.0, planet: 0.4 };
 const NO_CONTACT = 0x00020000; // clouds: member of group 2, collide with nothing (rays still hit them)
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 
@@ -36,6 +38,7 @@ export class World {
     this.onDust = null; // (position, size, kind)
     this.rewinding = null;
     this.acc = 0;
+    this.stash = []; // originals of carved / rescaled static pieces, for Rebobinar
   }
 
   // ------------------------------------------------------------ lifecycle
@@ -44,24 +47,36 @@ export class World {
     for (const c of this.chunks.values()) if (c.mesh) { this.scene.remove(c.mesh); c.mesh.geometry.dispose(); }
     if (this.terrain) { this.scene.remove(this.terrain); this.terrain.geometry.dispose(); }
     this.pieces.clear(); this.dynamic.clear(); this.byCollider.clear(); this.chunks.clear();
+    this.stash = [];
     this.buildings = [];
     if (this.physics) this.physics.free();
-    this.physics = new RAPIER.World({ x: 0, y: -13, z: 0 });
+    this.physics = new RAPIER.World({ x: 0, y: 0, z: 0 }); // gravity is radial: applied per body in step()
     this.time = 0; this.timeStopped = false; this.queue = []; this.rewinding = null;
   }
 
   build(city) {
     this.clear();
     this.city = city;
+    PLANET.setRadius(city.Rp);
     this.buildTerrain(city);
+    const yawQ = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0);
     for (const b of city.buildings) {
       const B = { id: this.buildings.length, kind: b.kind, active: false, pieces: new Set(), seed: b.seed, sound: b.sound };
       this.buildings.push(B);
-      const pos = new THREE.Vector3(b.x, b.y, b.z);
-      const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), b.rot);
+      // rigid placement on the tangent plane at the building's lot; big footprints sink a little so
+      // both their middle and their ends meet the curved ground
+      const parts = [];
+      let rmax = 0;
       for (const faces of b.parts) {
         const vc = volumeCentroid(faces);
         if (vc.volume < 1e-4) continue;
+        parts.push({ faces, vc });
+        rmax = Math.max(rmax, Math.hypot(vc.centroid[0], vc.centroid[2]) + radiusOf(faces) * 0.6);
+      }
+      const sink = b.kind === 'cloud' ? 0 : (rmax * rmax) / (2 * PLANET.R) * 0.5;
+      const pos = PLANET.toWorld(b.x, b.y - sink, b.z);
+      const quat = PLANET.frame(b.x, b.z).multiply(yawQ.setFromAxisAngle(Y, b.rot));
+      for (const { faces, vc } of parts) {
         const c = vc.centroid;
         translateFaces(faces, [-c[0], -c[1], -c[2]]);
         const wp = new THREE.Vector3(c[0], c[1], c[2]).applyQuaternion(quat).add(pos);
@@ -72,38 +87,53 @@ export class World {
     this.physics.step(); // build the query structures
   }
 
+  // the planet's ground: a displaced icosphere (flat city in the middle, hills, the far side);
+  // aTex carries the flat map coordinates so streets and ground textures stay where the city put them
   buildTerrain(city) {
-    const ext = city.extent, n = 120;
-    const geo = new THREE.PlaneGeometry(ext * 2, ext * 2, n, n);
-    geo.rotateX(-Math.PI / 2);
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) pos.setY(i, city.heightAt(pos.getX(i), pos.getZ(i)));
+    const R = PLANET.R;
+    let geo = new THREE.IcosahedronGeometry(1, Math.round(Math.min(80, Math.max(48, R / 4.6))));
+    geo.deleteAttribute('normal'); geo.deleteAttribute('uv');
+    geo = mergeVertices(geo, 1e-6);
+    const pos = geo.attributes.position, cnt = pos.count;
+    const tex = new Float32Array(cnt * 3);
+    const n = new THREE.Vector3(), f = { x: 0, z: 0, h: 0 };
+    for (let i = 0; i < cnt; i++) {
+      n.fromBufferAttribute(pos, i).normalize();
+      // flat coordinates of this direction
+      const a = Math.acos(Math.max(-1, Math.min(1, n.y))), l = Math.hypot(n.x, n.z) || 1e-9;
+      f.x = (n.x / l) * a * R; f.z = (n.z / l) * a * R;
+      const h = city.heightAt(f.x, f.z);
+      pos.setXYZ(i, n.x * (R + h) + PLANET.C.x, n.y * (R + h) + PLANET.C.y, n.z * (R + h) + PLANET.C.z);
+      tex[i * 3] = f.x; tex[i * 3 + 1] = h; tex[i * 3 + 2] = f.z;
+    }
     geo.computeVertexNormals();
-    const cnt = pos.count;
-    geo.setAttribute('aTex', new THREE.BufferAttribute(new Float32Array(pos.array), 3));
-    geo.setAttribute('aObjN', new THREE.BufferAttribute(new Float32Array(geo.attributes.normal.array), 3));
+    // object normals in the local (flat-map) frame, for the ground shader's projections
+    const nor = geo.attributes.normal, lnor = new Float32Array(cnt * 3), q = new THREE.Quaternion();
+    for (let i = 0; i < cnt; i++) {
+      PLANET.frame(tex[i * 3], tex[i * 3 + 2], q).invert();
+      n.fromBufferAttribute(nor, i).applyQuaternion(q);
+      lnor[i * 3] = n.x; lnor[i * 3 + 1] = n.y; lnor[i * 3 + 2] = n.z;
+    }
+    geo.setAttribute('aTex', new THREE.BufferAttribute(tex, 3));
+    geo.setAttribute('aObjN', new THREE.BufferAttribute(lnor, 3));
     geo.setAttribute('aMat', new THREE.BufferAttribute(new Float32Array(cnt).fill(MAT.GROUND), 1));
     geo.setAttribute('aBirth', new THREE.BufferAttribute(new Float32Array(cnt).fill(-1e4), 1));
     geo.setAttribute('aSeed', new THREE.BufferAttribute(new Float32Array(cnt).fill(0.013), 1));
+    geo.computeBoundingSphere();
     this.terrain = new THREE.Mesh(geo, this.material);
     this.terrain.receiveShadow = true;
     this.scene.add(this.terrain);
-    // heightfield: rows along z, columns along x
-    const heights = new Float32Array((n + 1) * (n + 1));
-    for (let ix = 0; ix <= n; ix++) for (let iz = 0; iz <= n; iz++) {
-      const x = -ext + (ix / n) * ext * 2, z = -ext + (iz / n) * ext * 2;
-      heights[iz + ix * (n + 1)] = city.heightAt(x, z);
-    }
     const body = this.physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.groundCollider = this.physics.createCollider(
-      RAPIER.ColliderDesc.heightfield(n, n, heights, { x: ext * 2, y: 1, z: ext * 2 }).setFriction(0.9), body);
-    // safety floor
-    this.physics.createCollider(RAPIER.ColliderDesc.cuboid(ext * 3, 1, ext * 3).setTranslation(0, -30, 0), body);
+      RAPIER.ColliderDesc.trimesh(new Float32Array(pos.array), new Uint32Array(geo.index.array)).setFriction(0.9), body);
+    // safety core: anything that slips through the ground lands on it
+    this.physics.createCollider(RAPIER.ColliderDesc.ball(R - 3).setTranslation(PLANET.C.x, PLANET.C.y, PLANET.C.z), body);
   }
 
   // ------------------------------------------------------------ pieces
   kindOf(faces, building) {
     if (building?.kind === 'npc') return 'npc';
+    if (building?.kind === 'planet' || building?.kind === 'crust') return 'planet';
     if (faces.some((f) => f.m === MAT.CLOUD)) return 'cloud';
     if (faces.some((f) => f.m === MAT.FOLIAGE)) return 'foliage';
     if (faces.some((f) => f.m === MAT.MONOLITH)) return 'stone';
@@ -165,7 +195,8 @@ export class World {
   }
 
   addToChunk(p, pos, prefix = '') {
-    const key = `${p.kind === 'cloud' ? 'c:' : prefix}${Math.floor(pos.x / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))},${Math.floor(pos.z / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))}`;
+    const S = p.kind === 'cloud' ? CHUNK * 4 : CHUNK;
+    const key = `${p.kind === 'cloud' ? 'c:' : prefix}${Math.floor(pos.x / S)},${Math.floor(pos.y / S)},${Math.floor(pos.z / S)}`;
     let c = this.chunks.get(key);
     if (!c) { c = { key, pieces: new Set(), mesh: null, dirty: true }; this.chunks.set(key, c); }
     c.pieces.add(p);
@@ -260,8 +291,9 @@ export class World {
     if (p.dynamic || p.dead) return;
     this.removeFromChunk(p);
     p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
-    p.body.setGravityScale(p.kind === 'cloud' ? 0 : 1, true);
+    p.body.setGravityScale(p.kind === 'cloud' || p.kind === 'planet' ? 0 : 1, true);
     if (p.kind === 'cloud') { p.body.setLinearDamping(0.25); p.body.setAngularDamping(0.4); }
+    if (p.kind === 'planet') { p.body.setLinearDamping(0.02); p.body.setAngularDamping(0.05); }
     p.dynamic = true;
     p.kinematic = false;
     if (!p.mesh) this.makeMesh(p);
@@ -269,8 +301,9 @@ export class World {
     p.prevVel.set(0, 0, 0);
   }
 
-  activate(p) {
+  activate(p, force = false) {
     if (!p || p.dead) return;
+    if (p.kind === 'planet' && !force && !p.dynamic) return; // a world doesn't budge from a push
     const B = p.building;
     if (B && !B.active) { B.active = true; for (const q of B.pieces) this.makeDynamic(q); B.onActivate?.(); }
     else this.makeDynamic(p);
@@ -323,6 +356,7 @@ export class World {
   kick(p, dv, spin = null) {
     if (p.dead) return;
     this.activate(p);
+    if (!p.dynamic) return;
     if (this.timeStopped) { this.queue.push({ p, dv: dv.clone(), spin: spin?.clone() }); return; }
     const m = p.body.mass();
     p.body.applyImpulse({ x: dv.x * m, y: dv.y * m, z: dv.z * m }, true);
@@ -336,6 +370,7 @@ export class World {
   setFloat(p, dur, vel, spin) {
     if (p.dead) return;
     this.activate(p);
+    if (!p.dynamic) return;
     p.floatUntil = this.time + dur;
     p.body.setGravityScale(0, true);
     p.body.setLinearDamping(0.9);
@@ -362,7 +397,7 @@ export class World {
   }
 
   // ------------------------------------------------------------ destruction
-  childFrom(p, faces, birth, extraVel) {
+  childFrom(p, faces, birth, extraVel, dynamic = true) {
     const vc = volumeCentroid(faces);
     const t = p.body.translation(), r = p.body.rotation();
     const q = new THREE.Quaternion(r.x, r.y, r.z, r.w);
@@ -386,11 +421,12 @@ export class World {
     if (p.home) home = { p: new THREE.Vector3(c[0], c[1], c[2]).applyQuaternion(p.home.q).add(p.home.p), q: p.home.q.clone() };
     const child = this.addPiece({
       faces,
-      pos, quat: q, building: p.building, dynamic: true, home, volume: vc.volume, seed: p.seed, vel, angvel,
+      pos, quat: q, building: p.building, dynamic, home, volume: vc.volume, seed: p.seed, vel: dynamic ? vel : null, angvel: dynamic ? angvel : null,
     });
     child.kind = p.kind;
+    child.fromCarve = p.fromCarve;
     child.floatUntil = p.floatUntil;
-    if (p.floatUntil > this.time || p.kind === 'cloud') { child.body.setGravityScale(0, true); child.body.setLinearDamping(p.kind === 'cloud' ? 0.25 : 0.9); child.body.setAngularDamping(0.6); }
+    if (p.floatUntil > this.time || p.kind === 'cloud' || p.kind === 'planet') { child.body.setGravityScale(0, true); child.body.setLinearDamping(p.kind === 'cloud' ? 0.25 : p.kind === 'planet' ? 0.02 : 0.9); child.body.setAngularDamping(p.kind === 'planet' ? 0.05 : 0.6); }
     return child;
   }
 
@@ -403,7 +439,7 @@ export class World {
     const dl = d - (n.x * t.x + n.y * t.y + n.z * t.z);
     const res = sliceFaces(p.faces, [nl.x, nl.y, nl.z], dl, birth, p.kind === 'cloud' ? MAT.CLOUD : MAT.CUT);
     if (!res) return null;
-    if (p.building && !p.building.active) this.activate(p);
+    if (p.building && !p.building.active) this.activate(p, true);
     const a = this.childFrom(p, res[0], birth);
     const b = this.childFrom(p, res[1], birth);
     this.removePiece(p);
@@ -416,16 +452,107 @@ export class World {
     const qi = _q.set(r.x, r.y, r.z, r.w).invert();
     const fl = focusWorld ? _v.copy(focusWorld).sub(_v2.set(t.x, t.y, t.z)).applyQuaternion(qi) : null;
     const parts = fractureFaces(p.faces, count, this.rng, birth, fl ? [fl.x, fl.y, fl.z] : null, p.kind === 'cloud' ? MAT.CLOUD : MAT.CUT);
-    if (parts.length < 2) { this.activate(p); return [p]; }
-    if (p.building && !p.building.active) this.activate(p);
+    if (parts.length < 2) { this.activate(p, true); return [p]; }
+    if (p.building && !p.building.active) this.activate(p, true);
     const kids = [];
     for (const f of parts) { const k = this.childFrom(p, f, birth); if (k) kids.push(k); }
     this.removePiece(p);
     return kids;
   }
 
+  // keep a static original before it is replaced (carved, rescaled), so Rebobinar can restore it
+  stashOriginal(p) {
+    if (p.dynamic || p.kinematic || p.fromCarve || !p.home) return;
+    const t = p.body.translation(), r = p.body.rotation();
+    this.stash.push({ faces: p.faces, pos: new THREE.Vector3(t.x, t.y, t.z), quat: new THREE.Quaternion(r.x, r.y, r.z, r.w), building: p.building, volume: p.volume, seed: p.seed, home: p.home });
+  }
+
+  // Bore a straight tunnel through a piece: a prism of `sides` faces around the line (origin, dir)
+  // with radius r. What lies outside stays as it was (static pieces stay standing, with a hole);
+  // the core is removed. Returns { kids, core } or null when the tunnel misses it.
+  carve(p, origin, dir, r, sides, birth) {
+    if (p.dead) return null;
+    if (p.kinematic) this.activate(p, true);
+    const t = p.body.translation(), rr = p.body.rotation();
+    const q = new THREE.Quaternion(rr.x, rr.y, rr.z, rr.w), qi = q.clone().invert();
+    const tv = new THREE.Vector3(t.x, t.y, t.z);
+    const ref = Math.abs(dir.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+    const e1 = new THREE.Vector3().crossVectors(dir, ref).normalize(), e2 = new THREE.Vector3().crossVectors(dir, e1);
+    const cap = p.kind === 'cloud' ? MAT.CLOUD : MAT.CUT;
+    let rest = p.faces;
+    const outs = [];
+    let touched = false;
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2;
+      const n = e1.clone().multiplyScalar(Math.cos(a)).addScaledVector(e2, Math.sin(a));
+      const d = n.dot(origin) + r;
+      const nl = n.clone().applyQuaternion(qi);
+      const dl = d - n.dot(tv);
+      const res = sliceFaces(rest, [nl.x, nl.y, nl.z], dl, birth, cap);
+      if (!res) {
+        const v0 = rest[0].v[0];
+        if (nl.x * v0[0] + nl.y * v0[1] + nl.z * v0[2] - dl > 0) { rest = null; break; } // wholly outside: no core
+        continue;
+      }
+      touched = true;
+      outs.push(res[0]);
+      rest = res[1];
+    }
+    if (!touched && rest) {
+      // the whole piece sits inside the tunnel
+      const c = this.pos(p);
+      this.stashOriginal(p);
+      this.removePiece(p, true);
+      return { kids: [], core: c };
+    }
+    if (!touched) return null;
+    if (rest === null) return null;
+    const stat = !p.dynamic;
+    if (stat && p.building && !p.building.active && p.kind === 'npc') this.activate(p, true);
+    this.stashOriginal(p);
+    const kids = [];
+    for (const f of outs) {
+      const k = this.childFrom(p, f, birth, null, p.dynamic);
+      if (k) { k.fromCarve = true; kids.push(k); }
+    }
+    const vc = volumeCentroid(rest);
+    const core = new THREE.Vector3(...vc.centroid).applyQuaternion(q).add(tv);
+    if (this.onDust) this.onDust(core.clone(), Math.cbrt(vc.volume), p.kind);
+    this.removePiece(p);
+    return { kids, core };
+  }
+
+  // grow / shrink a piece by k about `pivot` (world). The drawing keeps its own coordinates, so
+  // windows and planks grow with it.
+  rescale(p, k, pivot) {
+    if (p.dead) return null;
+    const t = p.body.translation(), rr = p.body.rotation();
+    const q = new THREE.Quaternion(rr.x, rr.y, rr.z, rr.w);
+    const tv = new THREE.Vector3(t.x, t.y, t.z);
+    const faces = p.faces.map((f) => ({ ...f, v: f.v.map((v) => [v[0] * k, v[1] * k, v[2] * k]), t: (f.t || f.v).map((v) => [v[0], v[1], v[2]]) }));
+    const pos = pivot.clone().add(tv.clone().sub(pivot).multiplyScalar(k));
+    const dyn = p.dynamic;
+    const vel = dyn ? p.body.linvel() : null;
+    this.stashOriginal(p);
+    const np = this.addPiece({ faces, pos, quat: q, building: p.building, dynamic: dyn, home: dyn ? null : true, volume: p.volume * k * k * k, seed: p.seed, vel });
+    np.kind = p.kind;
+    np.fromCarve = true;
+    np.floatUntil = p.floatUntil;
+    this.removePiece(p);
+    return np;
+  }
+
   // Send every piece back home (time rewind).
   rewind(duration = 1.8) {
+    // carved and rescaled things: drop the replacements, put the originals back
+    if (this.stash.length) {
+      for (const p of [...this.pieces]) if (p.fromCarve) this.removePiece(p);
+      for (const o of this.stash) {
+        if (o.building) o.building.active = false;
+        this.addPiece({ faces: o.faces, pos: o.pos, quat: o.quat, building: o.building, dynamic: false, home: o.home, volume: o.volume, seed: o.seed });
+      }
+      this.stash = [];
+    }
     const list = [];
     for (const p of this.pieces) {
       if (!p.dynamic) continue;
@@ -450,7 +577,7 @@ export class World {
       if (p.dead) continue;
       _v.lerpVectors(from.p, p.home.p, e);
       // arc upwards a bit so things fly back gracefully
-      _v.y += Math.sin(e * Math.PI) * Math.min(8, from.p.distanceTo(p.home.p) * 0.25);
+      _v.addScaledVector(PLANET.up(_v, _v2), Math.sin(e * Math.PI) * Math.min(8, from.p.distanceTo(p.home.p) * 0.25));
       _q.slerpQuaternions(from.q, p.home.q, e);
       p.body.setNextKinematicTranslation(_v);
       p.body.setNextKinematicRotation(_q);
@@ -488,6 +615,7 @@ export class World {
     if (this.acc < 1 / 1200) return;
     this.physics.timestep = Math.min(this.acc, 1 / 30);
     this.acc = 0;
+    this.applyGravity(this.physics.timestep);
     this.physics.step();
 
     const now = this.time;
@@ -497,6 +625,7 @@ export class World {
       if (p.floatUntil && now > p.floatUntil) {
         p.floatUntil = 0;
         if (p.kind === 'cloud') { b.setLinearDamping(0.25); b.setAngularDamping(0.4); }
+        else if (p.kind === 'planet') { b.setLinearDamping(0.02); b.setAngularDamping(0.05); }
         else { b.setGravityScale(1, true); b.setLinearDamping(0.05); b.setAngularDamping(0.15); }
       }
       if (b.isSleeping()) {
@@ -510,7 +639,7 @@ export class World {
       if (p.settled) this.unsettle(p);
       const t = b.translation(), r = b.rotation();
       if (p.mesh) { p.mesh.position.set(t.x, t.y, t.z); p.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
-      if (t.y < -25) { (removeList ||= []).push(p); continue; }
+      if (this.lost(t)) { (removeList ||= []).push(p); continue; }
       const v = b.linvel();
       const dvx = v.x - p.prevVel.x, dvy = v.y - p.prevVel.y, dvz = v.z - p.prevVel.z;
       const dvl = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
@@ -524,11 +653,48 @@ export class World {
     if (this.dynamic.size > MAX_DYNAMIC) this.cull();
   }
 
+  // radial gravity: every awake loose piece falls toward the body that pulls it hardest
+  applyGravity(dt) {
+    for (const p of this.dynamic) {
+      const b = p.body;
+      if (b.isSleeping()) continue;
+      const gs = b.gravityScale();
+      if (gs === 0) continue;
+      const t = b.translation();
+      PLANET.gravity(_v.set(t.x, t.y, t.z), _v2);
+      const m = b.mass() * gs * dt;
+      b.applyImpulse({ x: _v2.x * m, y: _v2.y * m, z: _v2.z * m }, false);
+    }
+  }
+
+  // fell through the ground or drifted off into deep space
+  lost(t) {
+    const dx = t.x - PLANET.C.x, dy = t.y - PLANET.C.y, dz = t.z - PLANET.C.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    return d2 < (PLANET.R - 40) ** 2 || d2 > (PLANET.R + 9000) ** 2;
+  }
+
   cull() {
     const arr = [...this.dynamic].filter((p) => p.volume < 1.5 && !(p.floatUntil > this.time));
     arr.sort((a, b) => a.volume * (1 + (this.time - a.born) * -0.01) - b.volume * (1 + (this.time - b.born) * -0.01));
     const n = this.dynamic.size - MAX_DYNAMIC + 120;
     for (let i = 0; i < Math.min(n, arr.length); i++) this.removePiece(arr[i], true);
+  }
+
+  // the planet hides whatever lies past the horizon: skip those chunks (and their shadow casters)
+  cullHorizon(eye) {
+    const C = PLANET.C, Rs = PLANET.R - 1;
+    const dE = eye.distanceTo(C);
+    const hE = Math.sqrt(Math.max(0, dE * dE - Rs * Rs));
+    for (const c of this.chunks.values()) {
+      const m = c.mesh;
+      if (!m) continue;
+      const bs = m.geometry.boundingSphere;
+      if (!bs) { m.visible = true; continue; }
+      const dQ = bs.center.distanceTo(C) + bs.radius;
+      const hQ = Math.sqrt(Math.max(0, dQ * dQ - Rs * Rs));
+      m.visible = bs.center.distanceTo(eye) - bs.radius < hE + hQ;
+    }
   }
 
   flushChunks(max = 6) {

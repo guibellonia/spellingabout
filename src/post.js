@@ -25,6 +25,7 @@ export class Post {
       uKuwahara: { value: 0 }, uGrade: { value: new THREE.Vector3(1, 1, 1) }, uSat: { value: 1 },
       uImpact: { value: 0 }, uImpactA: { value: new THREE.Vector2() }, uImpactB: { value: new THREE.Vector2() },
       uImpactColor: { value: new THREE.Vector3(0.7, 0.4, 1) }, uSlash: { value: 0 }, uImpactInvert: { value: 1 },
+      uSpeed: { value: 0 }, uHaste: { value: 0 },
       uFlash: { value: 0 }, uFlashColor: { value: new THREE.Vector3(1, 1, 1) },
       uChroma: { value: 0 },
       uLens: { value: new THREE.Vector4(0.5, 0.5, 0, 0) },
@@ -72,7 +73,7 @@ uniform sampler2D tColor, tDepth, tPaper, tSplat;
 uniform vec2 uRes;
 uniform float uNear, uFar, uTime, uLine, uLineWidth, uWobble, uPaperAmt, uSplatAmt, uVignette, uKuwahara, uSat;
 uniform vec3 uLineColor, uVigColor, uGrade;
-uniform float uImpact, uSlash, uImpactInvert, uFlash, uChroma, uTimeStop, uGrimoire, uRewind, uHurt;
+uniform float uImpact, uSlash, uImpactInvert, uFlash, uChroma, uTimeStop, uGrimoire, uRewind, uHurt, uSpeed, uHaste;
 uniform vec2 uImpactA, uImpactB;
 uniform vec3 uImpactColor, uFlashColor;
 uniform vec4 uLens;
@@ -198,7 +199,17 @@ void main() {
     col.r = mix(col.r, texture2D(tColor, uv + cd).r, 0.85);
     col.b = mix(col.b, texture2D(tColor, uv - cd).b, 0.85);
   }
-  col = mix(col, uLineColor, edge * uLine);
+  // Velocidade Divina: the pen lines cycle through electric colours, sliding along the screen
+  vec3 lineCol = uLineColor;
+  if (uHaste > 0.0) {
+    vec3 neon = 0.55 + 0.45 * cos(6.2831 * (uTime * 0.9 + uv.y * 1.5 + uv.x * 0.6 + vec3(0.0, 0.33, 0.67)));
+    lineCol = mix(uLineColor, neon, uHaste * 0.85);
+  }
+  col = mix(col, lineCol, edge * uLine);
+  if (uHaste > 0.0) {
+    float l0 = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(col, vec3(l0) * vec3(0.9, 0.95, 1.08), uHaste * 0.35);
+  }
 
   // paper grain & splatter (screen space, like a sketchbook page)
   vec3 paper = texture2D(tPaper, gl_FragCoord.xy / 512.0).rgb;
@@ -235,6 +246,16 @@ void main() {
   if (uHurt > 0.0) col = mix(col, vec3(0.5, 0.05, 0.05), uHurt * vig);
   col = mix(col, uFlashColor, uFlash);
 
+  // manga speed lines: ink streaks rushing out from the centre (dash, godly speed)
+  if (uSpeed > 0.0) {
+    vec2 sv = (vUv - 0.5) * vec2(aspect, 1.0);
+    float sr = length(sv), sa = atan(sv.y, sv.x);
+    float lane = floor(sa * 70.0);
+    float on = step(0.62, h21(vec2(lane, floor(uTime * 18.0))));
+    float thin = smoothstep(0.5, 0.0, abs(fract(sa * 70.0) - 0.5) * 2.0 - 0.35);
+    float reach = smoothstep(0.62 - uSpeed * 0.32, 0.95, sr + h21(vec2(lane, 7.0)) * 0.12);
+    col = mix(col, uLineColor, on * thin * reach * min(1.0, uSpeed * 1.4));
+  }
   // impact frame: negative, high contrast, radial speed lines and the slash itself
   vec2 pp = uv * uRes;
   vec2 A = uImpactA * uRes, B = uImpactB * uRes;

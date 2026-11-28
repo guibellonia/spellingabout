@@ -110,20 +110,35 @@ function polyArea(pts) {
   return { area: a, cx: cx / (6 * a), cy: cy / (6 * a) };
 }
 
-// Returns { shape, ...info }. Shapes: line, circle, tri_up, tri_down, square, zigzag, spiral, arc, vee, caret, none
+// positive and negative turning, separately (an "S" turns a lot both ways)
+function turnSums(pts) {
+  let pos = 0, neg = 0;
+  for (let i = 2; i < pts.length; i++) {
+    const a1 = Math.atan2(pts[i - 1].y - pts[i - 2].y, pts[i - 1].x - pts[i - 2].x);
+    const a2 = Math.atan2(pts[i].y - pts[i - 1].y, pts[i].x - pts[i - 1].x);
+    const d = angDiff(a1, a2);
+    if (d > 0) pos += d; else neg -= d;
+  }
+  return { pos, neg };
+}
+
+// Returns { shape, ...info }. Shapes: line, short_line, dot, circle, tri_up, tri_down, square, zigzag,
+// spiral, scurve, arc, vee, caret, none
 export function recognize(raw) {
-  if (!raw || raw.length < 3) return { shape: 'none' };
+  if (!raw || !raw.length) return { shape: 'none' };
+  const dotInfo = () => ({ shape: 'dot', size: 0.02, center: { x: raw[0].x, y: raw[0].y }, a: raw[0], b: raw[raw.length - 1] });
+  if (raw.length < 3) return dotInfo();
   const L = pathLength(raw);
   const bb = bbox(raw);
   const S = Math.max(bb.w, bb.h);
-  if (S < 0.035 || L < 0.05) return { shape: 'none' };
+  if (S < 0.035 || L < 0.05) return dotInfo();
   const pts = smooth(resample(raw, 64), 2);
   const first = raw[0], last = raw[raw.length - 1];
   const endDist = dist(first, last);
   const straight = endDist / L;
   const info = { size: S, center: { x: bb.cx, y: bb.cy }, a: first, b: last, bbox: bb, length: L };
 
-  if (straight > 0.86) return { shape: 'line', ...info };
+  if (straight > 0.86) return { shape: S < 0.17 ? 'short_line' : 'line', ...info };
 
   const turnTotal = totalTurning(pts);
   const absTurn = Math.abs(turnTotal) * 180 / Math.PI;
@@ -159,8 +174,11 @@ export function recognize(raw) {
     if (c.y < first.y && c.y < last.y) return { shape: 'vee', ...info, apex: c };
     if (c.y > first.y && c.y > last.y) return { shape: 'caret', ...info, apex: c };
   }
+  // an "S": smooth turns in both directions, no sharp corners
+  const ts = turnSums(pts);
+  if (cs.length <= 1 && ts.pos > 1.5 && ts.neg > 1.5 && Math.min(ts.pos, ts.neg) > 0.4 * Math.max(ts.pos, ts.neg)) return { shape: 'scurve', ...info };
   if (absTurn > 100 && cs.length <= 1) return { shape: 'arc', ...info, dir: Math.sign(turnTotal) };
-  if (straight > 0.62) return { shape: 'line', ...info };
+  if (straight > 0.62) return { shape: S < 0.17 ? 'short_line' : 'line', ...info };
   if (cs.length >= 2) return { shape: 'zigzag', ...info, corners: cs.length };
   return { shape: 'none', ...info };
 }

@@ -1,5 +1,5 @@
 // DOM user interface: title, HUD, hotbar, gesture wheel, toasts, clock, menus.
-import { SPELLS, GESTURES, HOTBAR } from './spells.js';
+import { SPELLS, GESTURES, HOTBAR, HOTKEYS } from './spells.js';
 import { MAP_SKINS, HAND_SKINS, SPELL_SKINS } from './skins.js';
 
 const $ = (s) => document.querySelector(s);
@@ -24,6 +24,11 @@ export const GLYPHS = {
   arc: '<path d="M68 12 A42 42 0 0 0 68 88"/>',
   vee: '<path d="M14 16 L50 84 L86 16"/>',
   caret: '<path d="M14 84 L50 16 L86 84"/>',
+  short_line: '<path d="M36 62 L64 38"/><path d="M20 80 L28 73 M72 27 L80 20" stroke-dasharray="2 6"/>',
+  dot: '<circle cx="50" cy="50" r="7" fill="currentColor"/><circle cx="50" cy="50" r="26" stroke-dasharray="4 7"/>',
+  scurve: '<path d="M72 14 Q22 20 34 48 Q46 76 26 88"/><path d="M80 30 L90 30 M82 44 L94 44" stroke-dasharray="3 5"/>',
+  grow: '<path d="M30 70 H50 V50 M50 70 L22 42 M64 36 H84 V16 M84 36 L58 10" /><rect x="12" y="56" width="26" height="30"/>',
+  run: '<path d="M54 18 a7 7 0 1 0 0.1 0 M48 30 L40 56 L56 66 L52 90 M40 56 L24 74 M46 38 L64 48 L76 40 M46 38 L28 44"/><path d="M8 50 H20 M4 62 H16 M10 74 H22" stroke-dasharray="3 4"/>',
   // gestures
   open: '<path d="M30 88 Q50 96 70 88 M30 88 L20 38 M40 86 L37 18 M50 86 L52 12 M60 86 L65 18 M70 88 L84 46"/>',
   point: '<path d="M44 90 L44 52 L50 10 M44 52 Q66 44 68 62 Q68 80 54 90"/>',
@@ -35,7 +40,7 @@ export const GLYPHS = {
   pinch: '<path d="M30 90 Q24 60 40 48 Q54 38 66 46 Q78 56 70 70 Q62 80 50 72 M62 30 A16 16 0 1 1 78 46"/>',
 };
 
-const SPELL_GLYPH = { slam: 'fist', pull: 'claw', rewind: 'pinch' };
+const SPELL_GLYPH = { slam: 'fist', pull: 'claw', rewind: 'pinch', scale: 'grow' };
 export const glyphFor = (id) => GLYPHS[SPELLS[id]?.shape] || GLYPHS[SPELL_GLYPH[id]] || GLYPHS.circle;
 const svg = (inner, cls = 'glyph') => `<svg class="${cls}" viewBox="0 0 100 100">${inner}</svg>`;
 const rgb = (c) => `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`;
@@ -57,7 +62,7 @@ export class UI {
   // ---------------------------------------------------------- HUD
   buildHotbar() {
     const hb = $('#hotbar');
-    hb.innerHTML = HOTBAR.map((id, i) => `<div class="slot" data-id="${id}" title="${SPELLS[id].name}"><span class="k">${(i + 1) % 10}</span>${svg(glyphFor(id))}</div>`).join('');
+    hb.innerHTML = HOTBAR.map((id, i) => `<div class="slot" data-id="${id}" title="${SPELLS[id].name}"><span class="k">${HOTKEYS[i]}</span>${svg(glyphFor(id))}</div>`).join('');
   }
 
   setActiveSpell(id) {
@@ -111,8 +116,8 @@ export class UI {
   buildWheel() {
     $('#wheel-items').innerHTML = GESTURES.map((G, i) =>
       `<div class="gitem" data-i="${i}">${svg(GLYPHS[G.pose === 'open' && G.place === 'raise' ? 'raise' : G.pose])}<div class="lb">${G.label}</div><div class="sp">${SPELLS[G.spell].name}</div></div>`).join('');
-    const shapes = ['line', 'tri_up', 'tri_down', 'circle', 'zigzag', 'square', 'spiral', 'arc', 'vee', 'caret'];
-    const map = { line: 'cut', tri_up: 'fireball', tri_down: 'ice', circle: 'blackhole', zigzag: 'lightning', square: 'monolith', spiral: 'timestop', arc: 'repulse', vee: 'meteor', caret: 'blink' };
+    const shapes = ['line', 'short_line', 'tri_up', 'tri_down', 'circle', 'zigzag', 'dot', 'square', 'spiral', 'scurve', 'arc', 'vee', 'caret'];
+    const map = { line: 'cut', short_line: 'slice', tri_up: 'fireball', tri_down: 'ice', circle: 'blackhole', zigzag: 'lightning', dot: 'pierce', square: 'monolith', spiral: 'timestop', scurve: 'haste', arc: 'repulse', vee: 'meteor', caret: 'blink' };
     $('#shapes').innerHTML = shapes.map((s) => `<div class="s">${svg(GLYPHS[s])}<span>${SPELLS[map[s]].name}</span></div>`).join('');
     this.layoutWheel();
   }

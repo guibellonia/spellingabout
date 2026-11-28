@@ -12,6 +12,7 @@ import { ConvexHull } from 'three/examples/jsm/math/ConvexHull.js';
 export const MAT = {
   PLASTER: 0, STONE: 1, ROOF: 2, WOOD: 3, CUT: 4, GROUND: 5, FOLIAGE: 6, BARK: 7,
   BASE: 8, CATHEDRAL: 9, DARK: 10, MONOLITH: 11, SKIN: 12, SLEEVE: 13, WALL: 14, CLOUD: 15,
+  PLANET: 16, CRYSTAL: 17,
 };
 
 const EPS = 1e-5;

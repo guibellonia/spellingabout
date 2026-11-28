@@ -14,7 +14,7 @@ export function initMaterials() {
   const fac = makeFacades();
   shared.textures = { hatch, ...fac };
   const palette = [];
-  for (let i = 0; i < 16; i++) palette.push(new THREE.Vector3(0.8, 0.8, 0.8));
+  for (let i = 0; i < 24; i++) palette.push(new THREE.Vector3(0.8, 0.8, 0.8));
   shared.uniforms = {
     tHatchA: { value: hatch.A }, tHatchB: { value: hatch.B },
     tTimber: { value: fac.timber }, tStone: { value: fac.stone }, tBase: { value: fac.base },
@@ -89,7 +89,7 @@ uniform sampler2D tHatchA, tHatchB, tTimber, tStone, tBase, tCathedral, tRoof, t
 uniform vec2 uStreetMin, uStreetSize;
 uniform vec3 uPaper, uInk, uLineInk, uFogColor, uCutColor, uRuneColor, uWindowColor;
 uniform float uHatchMul, uInkStrength, uHatchScale, uHatchRef, uWash, uInvertTone, uOil, uFogNear, uFogFar, uTime, uWindowGlow, uExposure, uContrast, uToneBias;
-uniform vec3 uPalette[16];
+uniform vec3 uPalette[24];
 uniform float uSkinTone, uSleeveTone, uSkinPattern;
 uniform vec3 uSkinGlow, uSkinColor, uSleeveColor;
 #ifdef HAND
@@ -195,6 +195,16 @@ const FRAG_MAIN = /* glsl */`
   } else if (m == 12) {
     // villagers' faces and hands: pale, a hint of shading
     darkM = 0.12 + fract(vSeed * 13.7) * 0.25; albedo = 0.96;
+  } else if (m == 16 || m == 17) {
+    // other worlds: continents and craters drawn in ink, the paper washed in the planet's colour
+    vec3 q = P / 22.0;
+    float cont = vnoise(q) * 0.6 + vnoise(q * 2.3 + 4.0) * 0.4;
+    darkM = smoothstep(0.45, 0.62, cont) * 0.55;
+    lines = smoothstep(0.012, 0.0, abs(cont - 0.5)) * 0.8;
+    float cr = vnoise(P / 6.0 + 9.0);
+    lines = max(lines, smoothstep(0.03, 0.0, abs(cr - 0.72)) * 0.6);
+    if (m == 17) { darkM = 0.2; lines = smoothstep(0.9, 1.0, sin(P.y * 9.0 + P.x * 3.0)) * 0.5; glow = 0.6; }
+    albedo = 1.0;
   } else if (m == 15) {
     // clouds: bright puffs, hatched only underneath
     albedo = 1.08; darkM = 0.0;
@@ -250,6 +260,14 @@ const FRAG_MAIN = /* glsl */`
     col = mix(col, uCutColor, clamp(g, 0.0, 1.0) * 0.7);
   }
   if (m == 11) col = mix(col, uRuneColor, glow * (0.65 + 0.35 * sin(uTime * 3.0 + vSeed * 6.0)));
+  if (m == 16 || m == 17) {
+    // the planet's hue lives in its seed
+    float hue = fract(vSeed);
+    vec3 pc = clamp(abs(fract(hue + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+    pc = mix(vec3(1.0), pc, 0.5);
+    col = mix(col, col * pc * 1.25, 0.92);
+    if (m == 17) col += pc * glow * 0.25 * (0.7 + 0.3 * sin(uTime * 2.0 + P.y));
+  }
   if (m == 12) col = mix(col, uSkinGlow, glow);
 
   vec3 vn = normalize(normal);
@@ -288,6 +306,9 @@ export function makeSkyMaterial() {
       uSunDir: { value: new THREE.Vector3(0.4, 0.6, 0.3).normalize() }, uCloud: { value: 0.35 }, uSunInk: { value: 1.0 },
       uCloudColor: { value: new THREE.Vector3(0.09, 0.08, 0.07) }, uSunColor: { value: new THREE.Vector3(0.09, 0.08, 0.07) }, uSunFill: { value: 0.0 },
       uSunAlive: { value: 1 }, uBurst: { value: 0 }, uStars: { value: 0 }, uSunTarget: { value: 0 }, uBurstColor: { value: new THREE.Vector3(1, 0.85, 0.5) },
+      uUp: { value: new THREE.Vector3(0, 1, 0) }, uSpace: { value: 0 },
+      uPlanetPos: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) }, uPlanetR: { value: new Array(6).fill(0) },
+      uPlanetCol: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) }, uPlanetN: { value: 0 },
     },
     vertexShader: /* glsl */`
       varying vec3 vDir;
@@ -298,8 +319,11 @@ export function makeSkyMaterial() {
       }`,
     fragmentShader: /* glsl */`
       varying vec3 vDir;
-      uniform vec3 uPaper, uInk, uSkyTop, uSkyHorizon, uSunDir, uCloudColor, uSunColor;
-      uniform float uTime, uCloud, uSunInk, uSunFill, uSunAlive, uBurst, uStars, uSunTarget;
+      uniform vec3 uPaper, uInk, uSkyTop, uSkyHorizon, uSunDir, uCloudColor, uSunColor, uUp;
+      uniform float uTime, uCloud, uSunInk, uSunFill, uSunAlive, uBurst, uStars, uSunTarget, uSpace;
+      uniform vec3 uPlanetPos[6], uPlanetCol[6];
+      uniform float uPlanetR[6];
+      uniform int uPlanetN;
       uniform vec3 uBurstColor;
       float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -307,9 +331,13 @@ export function makeSkyMaterial() {
       float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += n(p) * a; p *= 2.07; a *= 0.5; } return s; }
       void main() {
         vec3 d = normalize(vDir);
-        float y = clamp(d.y, -0.2, 1.0);
+        // the sky is measured from the local up of a round world
+        vec3 t1 = normalize(cross(uUp, abs(uUp.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(uUp, t1);
+        float dy = dot(d, uUp);
+        float y = clamp(dy, -0.2, 1.0);
         vec3 col = mix(uSkyHorizon, uSkyTop, smoothstep(0.0, 0.5, y));
-        vec2 cp = d.xz / max(d.y + 0.15, 0.08);
+        vec2 cp = vec2(dot(d, t1), dot(d, t2)) / max(dy + 0.15, 0.08);
         float c = fbm(cp * vec2(0.5, 1.6) + vec2(uTime * 0.004, 0.0));
         float band = smoothstep(0.55, 0.75, c) * smoothstep(0.0, 0.12, y) * (1.0 - smoothstep(0.35, 0.8, y));
         // dry-brush streaks inside clouds
@@ -318,10 +346,35 @@ export function makeSkyMaterial() {
         float sd = dot(d, normalize(uSunDir));
         float ang = acos(clamp(sd, -1.0, 1.0));
         // stars once the sun is gone
+        // out of the air: deep ink with a band of faint dust
+        if (uSpace > 0.0) {
+          float dust = fbm(vec2(atan(d.z, d.x) * 3.0, d.y * 6.0)) * smoothstep(0.5, 0.0, abs(d.y - 0.2 * d.x));
+          col = mix(col, uInk * 0.35 + vec3(0.02, 0.02, 0.035) + dust * 0.07, uSpace);
+        }
         if (uStars > 0.0) {
           vec2 sp = vec2(atan(d.z, d.x) * 120.0, d.y * 240.0);
           float st = step(0.985, h(floor(sp))) * smoothstep(0.45, 0.1, length(fract(sp) - 0.5));
-          col = mix(col, vec3(0.95), st * uStars * smoothstep(-0.05, 0.2, d.y));
+          vec2 sp2 = vec2(atan(d.z, d.x) * 300.0, d.y * 600.0);
+          float st2 = step(0.992, h(floor(sp2) + 7.0)) * smoothstep(0.5, 0.15, length(fract(sp2) - 0.5)) * uSpace * 0.7;
+          col = mix(col, vec3(0.95), max(st * smoothstep(-0.05, 0.2, dy) + st * uSpace, st2) * uStars);
+        }
+        // other worlds, drawn as inked discs lit by the sun (the meshes take over once you fly out)
+        for (int i = 0; i < 6; i++) {
+          if (i >= uPlanetN) break;
+          vec3 pc = uPlanetPos[i];
+          float b = dot(d, pc), c2 = dot(pc, pc) - uPlanetR[i] * uPlanetR[i];
+          float disc = b * b - c2;
+          if (b > 0.0 && disc > 0.0) {
+            float t = b - sqrt(disc);
+            vec3 nn = normalize(d * t - pc);
+            float lit = 0.25 + 0.75 * smoothstep(-0.15, 0.35, dot(nn, normalize(uSunDir)));
+            float edge = disc / (uPlanetR[i] * uPlanetR[i]);
+            float rim = smoothstep(0.0, 0.06, edge);
+            float hatch = step(0.5, fract((d.x + d.y * 1.3) * 900.0)) * (1.0 - lit) * 0.5;
+            vec3 pcol = mix(uInk * 1.2, uPlanetCol[i], lit) * (1.0 - hatch * 0.6);
+            col = mix(col, uInk, (1.0 - rim) * 0.9 * step(0.0, edge));
+            col = mix(col, pcol, rim * mix(0.82, 1.0, uSpace));
+          }
         }
         float ring = smoothstep(0.9985, 0.9990, sd) - smoothstep(0.9993, 0.9996, sd);
         col = mix(col, uSunColor, ring * 0.9 * uSunInk * uSunAlive);
@@ -342,7 +395,9 @@ export function makeSkyMaterial() {
           float glare = exp(-ang / (0.04 + b * 0.5)) * (1.0 - b) * 1.6;
           col += uBurstColor * (shock * 1.2 + rays + glare);
         }
-        col = mix(col, uInk, smoothstep(0.02, -0.15, d.y) * 0.25);
+        // in space the sun is a blazing disc with a corona
+        col += vec3(1.0, 0.92, 0.75) * (smoothstep(0.9975, 0.9992, sd) * 1.2 + exp(-ang * 18.0) * 0.35) * uSpace * uSunAlive;
+        col = mix(col, uInk, smoothstep(0.02, -0.15, dy) * 0.25 * (1.0 - uSpace));
         gl_FragColor = vec4(col, 0.0);
       }`,
   });

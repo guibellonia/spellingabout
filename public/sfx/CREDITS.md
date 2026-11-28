@@ -69,3 +69,18 @@ Rebuild with `python3 tools/fetch_sfx.py sfx_src && python3 tools/build_sfx.py s
 | [721600](https://freesound.org/people/DasWaff/sounds/721600/) | Bakers house collapse | DasWaff |
 | [712918](https://freesound.org/people/greyfeather/sounds/712918/) | building collapse / demolition | greyfeather |
 | [117136](https://freesound.org/people/cobratronik/sounds/117136/) | Wind__Artic__Cold.wav | cobratronik |
+| [332820](https://freesound.org/people/loudernoises/sounds/332820/) | heartbeat-80bpm.wav | loudernoises |
+| [651108](https://freesound.org/people/LPHypeR/sounds/651108/) | Large energy beam 3 | LPHypeR |
+| [610562](https://freesound.org/people/BrickDeveloper171/sounds/610562/) | Charge up 2 | BrickDeveloper171 |
+| [186374](https://freesound.org/people/samararaine/sounds/186374/) | Bonfire Being Lit | samararaine |
+| [203281](https://freesound.org/people/metrostock99/sounds/203281/) | EARTHQUAKE OR DISTANT SPACE SHUTTLE RUMBLE.WAV | metrostock99 |
+| [879263](https://freesound.org/people/Qvantor/sounds/879263/) | Boom with Rumble | Qvantor |
+| [877978](https://freesound.org/people/Qvantor/sounds/877978/) | Whoosh Fast Pass-By | Qvantor |
+| [730959](https://freesound.org/people/SoundBiterSFX/sounds/730959/) | Heavy Whoosh | SoundBiterSFX |
+| [253327](https://freesound.org/people/mickdow/sounds/253327/) | Rubber Stretch Rip 1.wav | mickdow |
+| [876917](https://freesound.org/people/ottoojala/sounds/876917/) | Rubber stretch 2 | ottoojala |
+| [870684](https://freesound.org/people/CHallSmith/sounds/870684/) | Very low rumble (Stereo) | CHallSmith |
+| [680836](https://freesound.org/people/not_yr/sounds/680836/) | Tape stop effect | not_yr |
+| [130387](https://freesound.org/people/mycoolclue/sounds/130387/) | Reverse Cymbal: Reverb + long delay | mycoolclue |
+| [264376](https://freesound.org/people/HowardV/sounds/264376/) | small crowd gasp shock surprise | HowardV |
+| [880771](https://freesound.org/people/Qvantor/sounds/880771/) | Sparkle Burst | Qvantor |

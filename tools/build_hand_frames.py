@@ -236,9 +236,10 @@ def trace(L4, A4, rng):
     g1 = cv2.GaussianBlur(den, (0, 0), 1.1); g2 = cv2.GaussianBlur(den, (0, 0), 2.0)
     D = g1 - 0.985 * g2
     soft = np.clip((-D - 0.003) / 0.02, 0, 1)
-    dark = cv2.GaussianBlur(den, (0, 0), 2.5) < 0.2
+    # only the very blackest accents stay solid; the rest of the shadow is left to the hatching
+    dark = cv2.GaussianBlur(den, (0, 0), 2.5) < 0.07
     inside = A4 > 0.5
-    m = ((soft > 0.5) | dark) & inside
+    m = (soft > 0.5) & inside
     n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
     keep = np.zeros(n, bool); keep[1:] = st[1:, cv2.CC_STAT_AREA] >= 22
     m = keep[lab]
@@ -255,7 +256,8 @@ def trace(L4, A4, rng):
         taper = np.minimum(1.0, np.minimum(np.arange(n) + 1, n - np.arange(n)) / 4.0) ** 0.6
         stamp_stroke(canvas, P, wv * (0.45 + 0.55 * taper), ss)
     lines = cv2.resize(canvas, (W, H), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
-    lines = np.maximum(lines, (cv2.GaussianBlur(dark.astype(np.float32), (0, 0), 0.8) > 0.5) * inside * 1.0)
+    acc = cv2.morphologyEx(dark.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(np.float32)
+    lines = np.maximum(lines, (cv2.GaussianBlur(acc, (0, 0), 0.8) > 0.5) * inside * 0.95)
 
     # hatching along the form: strokes follow iso-lines of the tone, cross-hatched in deeper shadow
     tone = cv2.GaussianBlur(den, (0, 0), 3.5)
