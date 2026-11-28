@@ -193,59 +193,17 @@ const FRAG_MAIN = /* glsl */`
     vec3 s = texture2D(tRunes, cp / 3.0).rgb;
     lines = s.r; darkM = 0.65; glow = s.b; albedo = 0.4;
   } else if (m == 12) {
-    // hand skin
-    darkM = uSkinTone; albedo = 1.0 - uSkinTone * 0.6;
-    float pat = 0.0;
-    if (uSkinPattern > 0.5 && uSkinPattern < 1.5) { // embers: cracks
-      float n = vnoise(P * 160.0) + 0.5 * vnoise(P * 320.0);
-      pat = smoothstep(0.08, 0.0, abs(n - 0.75));
-    } else if (uSkinPattern > 1.5 && uSkinPattern < 2.5) { // runes / tattoo lines
-      float r1 = abs(sin(P.z * 420.0 + sin(P.x * 300.0) * 2.0));
-      pat = smoothstep(0.12, 0.0, r1) * step(0.45, vnoise(P * 60.0));
-    } else if (uSkinPattern > 2.5) { // bone joints
-      lines = smoothstep(0.75, 0.95, vnoise(P * 240.0)) * 0.8;
-    }
-    glow = pat;
-#ifdef HAND
-    // drawn anatomy: joint creases, tendons, nail shine (all wobbled like a pen line)
-    int part = int(vPart + 0.5);
-    float wob = (vnoise(P * 900.0 + uBoil) - 0.5) * 0.0012;
-    if (part == 1 || part == 3) {
-      float along = -P.z + wob;
-      float across = abs(P.x);
-      float back = smoothstep(0.1, 0.4, vObjN.y);
-      float front = smoothstep(-0.1, -0.4, vObjN.y);
-      float cr = smoothstep(0.0007, 0.0001, abs(along - 0.0032)) + 0.8 * smoothstep(0.0006, 0.0001, abs(along - 0.006 - across * 0.15));
-      lines = max(lines, cr * back * smoothstep(0.007, 0.003, across) * 0.85);
-      lines = max(lines, smoothstep(0.0007, 0.0001, abs(along - 0.002)) * front * 0.6);
-    } else if (part == 0) {
-      float back = smoothstep(0.2, 0.5, vObjN.y);
-      float tz = P.z;
-      float ten = 0.0;
-      for (int k = 0; k < 4; k++) {
-        float xi = -0.027 + float(k) * 0.0185 + sin(tz * 110.0 + float(k)) * 0.0014 + wob;
-        ten = max(ten, smoothstep(0.0011, 0.0002, abs(P.x - xi)) * smoothstep(-0.088, -0.072, tz) * smoothstep(0.0, -0.035, tz));
-      }
-      lines = max(lines, ten * back * 0.55);
-      // knuckle wrinkles
-      float kn = smoothstep(0.0012, 0.0002, abs(tz + 0.083 - 0.004 * sin(P.x * 140.0) + wob));
-      lines = max(lines, kn * back * step(0.5, fract(P.x * 160.0)) * 0.7);
-    } else if (part == 2) {
-      albedo = 1.0; darkM *= 0.4;
-    } else if (part == 4) {
-      float vein = smoothstep(0.0008, 0.0002, abs(sin(P.z * 60.0 + 1.0) * 0.006 - P.x * 0.6 + wob)) * smoothstep(0.0, 0.3, -vObjN.y + 0.4);
-      lines = max(lines, vein * 0.35);
-    }
-#endif
+    // villagers' faces and hands: pale, a hint of shading
+    darkM = 0.12 + fract(vSeed * 13.7) * 0.25; albedo = 0.96;
   } else if (m == 15) {
     // clouds: bright puffs, hatched only underneath
     albedo = 1.08; darkM = 0.0;
   } else if (m == 13) {
-    darkM = uSleeveTone; albedo = 1.0 - uSleeveTone * 0.7;
-    lines = smoothstep(0.9, 1.0, sin(atan(P.y, P.x) * 9.0 + P.z * 30.0)) * 0.7;
+    // villagers' clothes: every villager dyed a different tone, with hanging folds
+    darkM = 0.15 + fract(vSeed * 7.13) * 0.7; albedo = 1.0 - darkM * 0.35;
+    float fold = sin(dot(P.xz, vec2(31.0, 23.0)) + vnoise(P * 6.0) * 2.0);
+    lines = smoothstep(0.86, 1.0, fold) * 0.55 * (wall ? 1.0 : 0.0);
   }
-
-  if (m == 12 || m == 13) L = 0.5 + L * 0.55; // first-person fill light on the hand
   if (m == 15) L = 0.72 + L * 0.42; // clouds are lit from every side
   float tone = L * albedo * (1.0 - darkM * 0.55) + uToneBias;
   tone += (vnoise(P * 0.9 + vSeed * 10.0) - 0.5) * 0.12;

@@ -9,23 +9,47 @@ import * as THREE from 'three';
 import { shared } from './materials.js';
 import { damp } from './rng.js';
 
-let UP = 4; // atlas frames are upscaled (read from hand.json)
-const REF_H = 60; // a typical frame height in sheet pixels
+const REF_H = 60; // a typical frame height in sheet pixels (each frame's own scale is f.s)
 const HAND_H = 0.44; // REF_H maps to this fraction of the screen height
 
+// a whole drawn sequence: every frame for `step` seconds, the last one held
+const run = (clip, step = 0.06, hold = 0.32, n = 8) => {
+  const out = [];
+  for (let i = 0; i < n; i++) out.push([clip, i, step]);
+  out.hold = hold;
+  return out;
+};
 // gesture (pose, place) -> clip: [[clipName, frameIndex, seconds], ...]
 const GESTURES = {
-  slash: [['reach', 1, 0.06], ['cancel', 0, 0.22], ['reach', 0, 0.12]],
-  push: [['push', 0, 0.05], ['push', 1, 0.07], ['push', 2, 0.35]],
-  open: [['interact', 2, 0.08], ['interact', 3, 0.35]],
-  raise: [['raise', 0, 0.06], ['raise', 1, 0.06], ['raise', 2, 0.08], ['raise', 3, 0.45]],
-  claw: [['pull', 0, 0.6]],
+  slash: run('slash', 0.05, 0.2),
+  push: run('repulse', 0.06, 0.3),
+  open: [['open', 0, 0.4]],
+  raise: run('firestream', 0.07, 0.35),
+  claw: run('absorb', 0.08, 0.3),
   fist: [['fist', 0, 0.5]],
   pinch: [['pinch', 0, 0.7]],
   snap: [['pinch', 0, 0.16], ['open', 0, 0.4]],
-  two: [['point', 0, 0.4]],
-  point: [['draw', 1, 0.3]],
-  knife: [['cancel', 2, 0.2]],
+  two: run('teleport', 0.08, 0.3),
+  point: [['point', 0, 0.3]],
+  knife: [['point', 0, 0.2]],
+};
+// each spell plays its own drawn sequence (sheet 2 strips)
+const SPELL_SEQ = {
+  cut: run('slash', 0.045, 0.22),
+  fireball: run('fireball', 0.07, 0.3),
+  ice: run('ice', 0.07, 0.3),
+  lightning: run('lightning', 0.06, 0.3),
+  blackhole: run('gravity', 0.09, 0.4),
+  monolith: run('thunder', 0.07, 0.35),
+  timestop: run('timestop', 0.08, 0.45),
+  repulse: run('repulse', 0.05, 0.3),
+  meteor: run('firestream', 0.08, 0.4),
+  blink: run('teleport', 0.07, 0.25),
+  slam: [['fist', 0, 0.1], ...run('frost', 0.06, 0.3)],
+  pull: run('absorb', 0.07, 0.35),
+  rewind: run('rewind', 0.07, 0.4),
+  dispel: run('dispel', 0.07, 0.3),
+  shield: run('shield', 0.07, 0.3),
 };
 
 export class SpriteHand {
@@ -83,7 +107,6 @@ export class SpriteHand {
     tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
     this.meta = meta;
-    UP = meta.up || 4;
     this.u.tAtlas.value = tex;
     this.u.uAtlas.value.set(meta.size[0], meta.size[1]);
     this.u.tHatchA.value = shared.textures.hatch.A;
@@ -100,12 +123,27 @@ export class SpriteHand {
       const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
       f.arm = [dx / f.w, dy / f.h];
       f.exit = [ex, ey];
+      f.ref ||= f.c;
+    }
+    // frames of one strip share its layout: anchor them on the strip's reference point (the frame
+    // number) so the drawing doesn't jitter, and offset so the clip's average centre sits in place
+    for (const frames of Object.values(meta.clips)) {
+      let ox = 0, oy = 0;
+      for (const f of frames) { ox += (f.ref[0] - f.c[0]) * f.w * f.s; oy += (f.ref[1] - f.c[1]) * f.h * f.s; }
+      for (const f of frames) f.dref = [ox / frames.length, oy / frames.length];
+    }
+    // sequences only list frames that exist
+    for (const seq of [...Object.values(GESTURES), ...Object.values(SPELL_SEQ)]) {
+      const keep = seq.filter((st) => meta.clips[st[0]] && st[1] < meta.clips[st[0]].length);
+      const hold = seq.hold;
+      seq.length = 0; seq.push(...keep);
+      if (hold && seq.length) seq[seq.length - 1] = [...seq[seq.length - 1].slice(0, 2), hold];
     }
     this.ready = true;
   }
 
   frame(clip, i) {
-    const c = this.meta.clips[clip];
+    const c = this.meta.clips[clip] || this.meta.clips.idle;
     return c[((i % c.length) + c.length) % c.length];
   }
 
@@ -121,10 +159,18 @@ export class SpriteHand {
     else if (pose === 'open') key = 'open';
     else if (pose === 'fist') key = 'fist';
     const seq = GESTURES[key] || GESTURES.open;
-    this.override = { seq, t0: this.time };
+    if (!(this.override && this.override.spell && this.time - this.override.t0 < 0.05)) this.override = { seq, t0: this.time };
     if (key === 'slash') this.swing = this.time;
     this.kick = Math.max(this.kick, Math.abs(kick));
     this.pull = kick < 0;
+  }
+
+  // the drawn sequence of a spell (called by Spells.cast after the spell ran)
+  play(spellId) {
+    const seq = SPELL_SEQ[spellId];
+    if (!this.ready || !seq || !seq.length) return;
+    this.override = { seq, t0: this.time, spell: spellId };
+    if (spellId === 'cut') this.swing = this.time;
   }
 
   update(dt, { speed = 0, grounded = true, sprint = false } = {}) {
@@ -153,7 +199,7 @@ export class SpriteHand {
         // lean the arm toward the side it reaches for, pivoting on the fingertip
         rot = this.drawScreen ? 0.35 - (this.drawScreen.x * 0.5 + 0.5) * 0.55 : 0;
       } else if (this.mode === 'hold') {
-        f = this.frame('reach', Math.floor(this.time * 7));
+        f = this.frame('hold', Math.floor(this.time * 5));
       } else if (moving > 0.3 && grounded) {
         f = this.frame('walk', Math.floor(this.time * (sprint ? 14 : 9)));
       } else {
@@ -165,9 +211,9 @@ export class SpriteHand {
     // place it: frames are kept at the sheet's relative scale
     const res = this.u.uRes.value;
     const k = (res.y * (this.mode === 'draw' ? 0.5 : HAND_H)) / REF_H;
-    const wPx = (f.w / UP) * k, hPx = (f.h / UP) * k;
-    let ax = f.c[0], ay = f.c[1];
-    if (anchor === 'tip') { ax = f.tips.u[0]; ay = f.tips.u[1]; }
+    const wPx = f.w * f.s * k, hPx = f.h * f.s * k;
+    let ax = f.ref[0], ay = f.ref[1], ox = f.dref[0] * k / res.x, oy = f.dref[1] * k / res.y;
+    if (anchor === 'tip') { ax = f.tips.u[0]; ay = f.tips.u[1]; ox = oy = 0; }
     let px, py;
     if (target) {
       px = target.x; py = target.y;
@@ -175,6 +221,7 @@ export class SpriteHand {
       const bob = this.mode === 'idle' ? moving * 0.012 : 0;
       px = 0.74 - this.kick * 0.05; py = 0.76 - this.kick * 0.04 + Math.abs(Math.sin(this.time * 9)) * bob + (sprint ? 0.03 : 0);
       if (this.mode === 'hold') { px = 0.66; py = 0.66; }
+      px += ox; py += oy;
     }
     const sh = this.shake * 0.01;
     this.pos.x = damp(this.pos.x, px, target ? 30 : 14, dt) + (Math.random() - 0.5) * sh;
@@ -186,9 +233,9 @@ export class SpriteHand {
       if (k >= 1) this.swing = undefined;
       else {
         const e = 1 - Math.pow(1 - k, 3);
-        this.rot += -0.55 + e * 1.0;
-        this.pos.x += (0.08 - e * 0.2) * (1 - k * 0.6) * dt * 12;
-        this.pos.y += (-0.1 + e * 0.16) * (1 - k * 0.6) * dt * 12;
+        this.rot += (-0.3 + e * 0.5) * (1 - k);
+        this.pos.x += (0.06 - e * 0.14) * (1 - k * 0.6) * dt * 12;
+        this.pos.y += (-0.07 + e * 0.12) * (1 - k * 0.6) * dt * 12;
       }
     }
     const U = this.u;
@@ -265,7 +312,8 @@ vec2 extend(vec2 uv, out float ok) {
   float te = max(tmin.x, tmin.y), tx = min(tmax.x, tmax.y);
   if (te > tx || tx < 0.0) return uv;
   ok = 1.0;
-  return uv + d * (max(te, 0.0) + 0.004);
+  // step a little inside: the frame's own edge carries the traced outline, which must not be stretched
+  return uv + d * (max(te, 0.0) + 0.045);
 }
 
 float tam(vec2 p, float d) {
@@ -289,10 +337,11 @@ void main() {
   if (s.a < 0.5) discard;
   // traced pen lines (R), smoothed tone (G), original drawing (B)
   float wob = n2(px / 7.0 + uBoil * 5.1);
-  float lineW = 0.5 + (wob - 0.5) * 0.12;
+  float lineW = 0.56 + (wob - 0.5) * 0.12;
   float line = smoothstep(lineW - 0.14, lineW + 0.14, s.r);
   float tone = s.g * (1.0 - uSkinTone * 0.6);
-  if (ext) tone *= 0.85;
+  // the stretched sleeve: mid-tone hatching only (the post pass outlines its silhouette)
+  if (ext) { tone = clamp(tone, 0.38, 0.7); line = 0.0; }
   float wash = clamp((0.8 - tone) / 0.42, 0.0, 1.0) * 0.3;
   float d = clamp((0.62 - tone) / 0.5, 0.0, 1.0);
   vec2 hp = px / (uRes.y * 0.22) + vec2(uBoil * 0.011, 0.0);

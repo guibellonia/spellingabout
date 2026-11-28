@@ -225,6 +225,8 @@ export class Spells {
     ctx.dir ||= g.camera.getWorldDirection(V());
     const fn = this['cast_' + id];
     fn.call(this, ctx);
+    g.hand.play?.(id);
+    g.npcs?.alarm(g.camera.position, 30, 0.5); // villagers nearby see the magic
     g.ui.setActiveSpell?.(id);
     return true;
   }
@@ -437,6 +439,7 @@ export class Spells {
   // generic explosion: fracture close pieces, push everything in range
   explode(pos, R, power, pal, sound = 'explosion', o = {}) {
     const g = this.g, w = g.world;
+    g.npcs?.alarm(pos, R * 4 + 12, 1);
     const near = w.piecesInSphere(pos, R).map((p) => ({ p, d: w.pos(p).distanceTo(pos) })).sort((a, b) => a.d - b.d);
     let fractured = 0;
     const fmax = o.fractureMax ?? 14;
@@ -655,6 +658,7 @@ export class Spells {
     for (const p of this.projectiles) p.trail && (p.trail.dead = true);
     this.projectiles = [];
     const n = g.world.rewind(1.8);
+    g.npcs?.onRewind();
     if (!g.sunAlive) g.restoreSun();
     g.hand.gesture('pinch', 'cast', 0.8, 0.2);
     g.audio.play('rewind', { volume: 1, bus: 'ui' });

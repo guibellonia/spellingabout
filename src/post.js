@@ -105,16 +105,34 @@ float edgeAt(vec2 uv, float d0, vec4 c0, float px) {
   return e;
 }
 
+// the scribble's second pen pass only needs the four axis taps
+float edgeAt4(vec2 uv, float d0, vec4 c0, float px) {
+  float e = 0.0;
+  float id0 = floor(c0.a), n0 = fract(c0.a);
+  for (int i = 0; i < 4; i++) {
+    vec2 dir = i == 0 ? vec2(1, 0) : i == 1 ? vec2(-1, 0) : i == 2 ? vec2(0, 1) : vec2(0, -1);
+    vec2 o = uv + dir * px / uRes;
+    float d = lin(o);
+    vec4 c = texture2D(tColor, o);
+    float rel = abs(d - d0) / min(d, d0);
+    e = max(e, smoothstep(0.025, 0.07, rel));
+    float sim = 1.0 - smoothstep(0.02, 0.06, rel);
+    e = max(e, smoothstep(0.012, 0.03, abs(fract(c.a) - n0)) * sim);
+    if (abs(floor(c.a) - id0) > 0.5) e = max(e, 0.85 * sim);
+  }
+  return e;
+}
+
 vec3 kuwahara(vec2 uv) {
   vec2 px = 1.0 / uRes;
   vec3 m[4]; vec3 s[4];
   for (int k = 0; k < 4; k++) { m[k] = vec3(0.0); s[k] = vec3(0.0); }
-  const int R = 3;
+  const int R = 2;
   for (int j = -R; j <= 0; j++) for (int i = -R; i <= 0; i++) {
-    vec3 c0 = texture2D(tColor, uv + vec2(i, j) * px * 1.5).rgb; m[0] += c0; s[0] += c0 * c0;
-    vec3 c1 = texture2D(tColor, uv + vec2(-i, j) * px * 1.5).rgb; m[1] += c1; s[1] += c1 * c1;
-    vec3 c2 = texture2D(tColor, uv + vec2(i, -j) * px * 1.5).rgb; m[2] += c2; s[2] += c2 * c2;
-    vec3 c3 = texture2D(tColor, uv + vec2(-i, -j) * px * 1.5).rgb; m[3] += c3; s[3] += c3 * c3;
+    vec3 c0 = texture2D(tColor, uv + vec2(i, j) * px * 2.2).rgb; m[0] += c0; s[0] += c0 * c0;
+    vec3 c1 = texture2D(tColor, uv + vec2(-i, j) * px * 2.2).rgb; m[1] += c1; s[1] += c1 * c1;
+    vec3 c2 = texture2D(tColor, uv + vec2(i, -j) * px * 2.2).rgb; m[2] += c2; s[2] += c2 * c2;
+    vec3 c3 = texture2D(tColor, uv + vec2(-i, -j) * px * 2.2).rgb; m[3] += c3; s[3] += c3 * c3;
   }
   float n = float((R + 1) * (R + 1));
   float best = 1e9; vec3 res = vec3(0.0);
@@ -165,7 +183,7 @@ void main() {
     float nearK = 1.0 - smoothstep(0.6, 25.0, d0);
     vec2 wob2 = (vec2(n2(uv * vec2(17.0, 29.0) + stepT * 3.1), n2(uv * vec2(29.0, 17.0) - stepT * 2.7)) - 0.5) * (3.0 + nearK * 5.0) / uRes * uRes.y / 900.0;
     vec4 c2 = texture2D(tColor, uv + wob2);
-    float e2 = edgeAt(uv + wob2, lin(uv + wob2), c2, max(px * 0.7, 0.75));
+    float e2 = edgeAt4(uv + wob2, lin(uv + wob2), c2, max(px * 0.7, 0.75));
     edge = max(edge, e2 * (0.35 + 0.45 * nearK) * uScribble);
     // pen lifts: small gaps in the lines
     edge *= mix(1.0, smoothstep(0.08, 0.3, n2(uv * vec2(70.0, 55.0) + stepT * 0.9)), 0.55 * uScribble);

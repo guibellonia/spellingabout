@@ -10,6 +10,7 @@ import { Player } from './player.js';
 import { Spells, HOTBAR, SPELLS } from './spells.js';
 import { Grimoire } from './grimoire.js';
 import { Aim } from './aim.js';
+import { NPCs } from './npcs.js';
 import { UI } from './ui.js';
 import { MAP_SKINS, HAND_SKINS, SPELL_SKINS, ECLIPSE } from './skins.js';
 import { MAT } from './convex.js';
@@ -30,7 +31,7 @@ class Game {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.shadowMap.enabled = this.settings.shadows;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 0.05, 1500);
@@ -62,6 +63,7 @@ class Game {
     this.hand = new SpriteHand(this.camera, this.post);
     this.player = new Player(this.camera);
     this.spells = new Spells(this);
+    this.npcs = new NPCs(this);
     this.grimoire = new Grimoire(this);
     this.fx = this.makeFx();
     this.ui = new UI(this);
@@ -123,6 +125,7 @@ class Game {
     const t0 = performance.now();
     this.city = generateCity(hashString(this.seed), this.settings.size);
     this.world.build(this.city);
+    this.npcs.spawnAll(this.city, this.settings.size);
     const mask = streetMask(this.city);
     const tex = new THREE.CanvasTexture(mask.canvas);
     tex.flipY = false;
@@ -412,7 +415,7 @@ class Game {
   }
 
   onResize() {
-    const w = innerWidth, h = innerHeight, pr = this.settings.quality;
+    const w = innerWidth, h = innerHeight, pr = this.settings.quality * (this.dynScale ?? 1);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
@@ -426,11 +429,30 @@ class Game {
     requestAnimationFrame((tt) => this.frame(tt));
     const dt = Math.min(0.05, (t - this.last) / 1000);
     this.last = t;
+    this.adaptResolution(t);
     const playing = this.state === 'play' && this.city;
     if (playing) this.update(dt);
     else this.idle(dt);
     this.post.u.uTime.value = t / 1000;
     this.post.render(this.scene, this.vfx.scene, this.camera);
+  }
+
+  // dynamic resolution: drop the render scale while frames run long, creep back when there's headroom
+  adaptResolution(t) {
+    if (this.state !== 'play' || document.hidden) { this.perf = null; return; }
+    const P = (this.perf ||= { last: t, n: 0, sum: 0, next: t + 2000, good: 0, holdUp: 0 });
+    const ft = t - P.last; P.last = t;
+    if (ft <= 0 || ft > 200) return; // tab switches, hitches from loading
+    P.sum += ft; P.n++;
+    if (t < P.next) return;
+    const avg = P.sum / P.n;
+    P.sum = 0; P.n = 0; P.next = t + 1200;
+    const s = this.dynScale ?? 1;
+    let ns = s;
+    if (avg > 21) { ns = Math.max(0.55, s * (avg > 30 ? 0.8 : 0.9)); P.good = 0; P.holdUp = t + 8000; }
+    else if (avg < 17.5 && s < 1 && t > P.holdUp) { if (++P.good >= 3) { ns = Math.min(1, s * 1.08); P.good = 0; } }
+    else P.good = 0;
+    if (Math.abs(ns - s) > 0.01) { this.dynScale = ns; this.onResize(); }
   }
 
   idle(dt) {
@@ -473,6 +495,7 @@ class Game {
 
     this.player.update(dt, this.grimoire.active && false ? {} : this.keys);
     this.spells.update(dtWorld, dt);
+    this.npcs.update(this.world.rewinding ? 0 : dtWorld, this.camera.position);
     this.world.step(this.world.rewinding ? dt : dtWorld);
     this.world.flushChunks(4);
     this.grimoire.update(dt);
@@ -517,7 +540,7 @@ class Game {
       this.statT = 0.3;
       const st = this.world.stats();
       this.ui.setMode(this.player.fly ? 'Voando' : 'Andando');
-      this.ui.setStats(`${st.dynamic} peças soltas · ${st.pieces} no total`);
+      this.ui.setStats(`${st.dynamic} peças soltas · ${st.pieces} no total · ${this.npcs.stats()} aldeões`);
     }
   }
 }

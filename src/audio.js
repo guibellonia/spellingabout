@@ -155,6 +155,10 @@ export class Audio {
     let name;
     if (kind === 'wood') name = big ? this.pick('hit_heavy', 4) : this.pick('hit_wood', 2);
     else if (kind === 'foliage') name = this.pick('hit_wood', 2);
+    else if (kind === 'npc') { // soft, cloth-and-bones thud
+      this.play(this.pick('hit_wood', 2), { pos, volume: Math.min(0.6, 0.1 + strength / 22), rate: 0.62, vary: 0.15, cat: 'impact', max: 6, ref: 5 });
+      return;
+    }
     else name = big ? this.pick('hit_heavy', 4) : Math.random() < 0.3 ? this.pick('crumble', 3) : this.pick('hit_stone', 5);
     const vol = Math.min(1, 0.15 + strength / 18) * Math.min(1, 0.35 + Math.cbrt(mass) / 14);
     this.play(name, { pos, volume: vol, rate: big ? 0.8 : 1.05, vary: 0.12, cat: 'impact', max: 10, ref: 7 });

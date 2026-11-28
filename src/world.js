@@ -9,7 +9,7 @@ import { RNG } from './rng.js';
 
 const CHUNK = 36;
 const MAX_DYNAMIC = 1300;
-const DENSITY = { stone: 2.3, wood: 0.9, foliage: 0.35, cloud: 0.05 };
+const DENSITY = { stone: 2.3, wood: 0.9, foliage: 0.35, cloud: 0.05, npc: 1.0 };
 const NO_CONTACT = 0x00020000; // clouds: member of group 2, collide with nothing (rays still hit them)
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 
@@ -103,13 +103,14 @@ export class World {
 
   // ------------------------------------------------------------ pieces
   kindOf(faces, building) {
+    if (building?.kind === 'npc') return 'npc';
     if (faces.some((f) => f.m === MAT.CLOUD)) return 'cloud';
     if (faces.some((f) => f.m === MAT.FOLIAGE)) return 'foliage';
     if (faces.some((f) => f.m === MAT.MONOLITH)) return 'stone';
     return building?.sound === 'wood' && !faces.some((f) => f.m === MAT.BASE || f.m === MAT.WALL) ? 'wood' : 'stone';
   }
 
-  addPiece({ faces, pos, quat, building, dynamic, home, volume, seed, vel, angvel, birth }) {
+  addPiece({ faces, pos, quat, building, dynamic, kinematic, home, volume, seed, vel, angvel, birth }) {
     const vol = volume ?? volumeCentroid(faces).volume;
     const p = {
       id: PID++, faces, building, volume: vol, radius: radiusOf(faces),
@@ -122,7 +123,7 @@ export class World {
     p.geom = facesToGeometry(faces);
     const cnt = p.geom.attributes.position.count;
     p.geom.setAttribute('aSeed', new THREE.BufferAttribute(new Float32Array(cnt).fill(p.seed), 1));
-    const desc = (dynamic ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.fixed())
+    const desc = (kinematic ? RAPIER.RigidBodyDesc.kinematicPositionBased() : dynamic ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.fixed())
       .setTranslation(pos.x, pos.y, pos.z).setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
       .setLinearDamping(0.05).setAngularDamping(0.15);
     p.body = this.physics.createRigidBody(desc);
@@ -135,7 +136,11 @@ export class World {
     this.byCollider.set(p.collider.handle, p);
     this.pieces.add(p);
     building?.pieces.add(p);
-    if (dynamic) {
+    if (kinematic) {
+      // posed every frame by its owner (villagers); becomes dynamic when activated
+      this.makeMesh(p);
+      p.kinematic = true;
+    } else if (dynamic) {
       this.makeMesh(p);
       p.dynamic = true;
       this.dynamic.add(p);
@@ -159,8 +164,8 @@ export class World {
     p.mesh = m;
   }
 
-  addToChunk(p, pos) {
-    const key = `${p.kind === 'cloud' ? 'c:' : ''}${Math.floor(pos.x / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))},${Math.floor(pos.z / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))}`;
+  addToChunk(p, pos, prefix = '') {
+    const key = `${p.kind === 'cloud' ? 'c:' : prefix}${Math.floor(pos.x / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))},${Math.floor(pos.z / (p.kind === 'cloud' ? CHUNK * 4 : CHUNK))}`;
     let c = this.chunks.get(key);
     if (!c) { c = { key, pieces: new Set(), mesh: null, dirty: true }; this.chunks.set(key, c); }
     c.pieces.add(p);
@@ -179,6 +184,8 @@ export class World {
     let o = 0;
     const m4 = new THREE.Matrix4(), n3 = new THREE.Matrix3();
     for (const p of c.pieces) {
+      // settled debris: its own mesh goes once the merged one carries it
+      if (p.settled && p.mesh) { this.scene.remove(p.mesh); p.mesh = null; }
       const t = p.body.translation(), r = p.body.rotation();
       m4.compose(_v.set(t.x, t.y, t.z), _q.set(r.x, r.y, r.z, r.w), _v2.set(1, 1, 1));
       n3.getNormalMatrix(m4);
@@ -216,6 +223,20 @@ export class World {
 
   removeFromChunk(p) {
     if (p.chunk) { p.chunk.pieces.delete(p); p.chunk.dirty = true; p.chunk = null; }
+    p.settled = false;
+  }
+
+  // debris that has come to rest is drawn inside a merged 'd:' chunk instead of as its own mesh
+  // (hundreds of resting pieces would otherwise cost one draw call each, twice with shadows)
+  settle(p) {
+    const t = p.body.translation();
+    this.addToChunk(p, _v.set(t.x, t.y, t.z), 'd:');
+    p.settled = true;
+  }
+
+  unsettle(p) {
+    this.removeFromChunk(p);
+    if (!p.mesh) this.makeMesh(p);
   }
 
   removePiece(p, dust = false) {
@@ -242,7 +263,8 @@ export class World {
     p.body.setGravityScale(p.kind === 'cloud' ? 0 : 1, true);
     if (p.kind === 'cloud') { p.body.setLinearDamping(0.25); p.body.setAngularDamping(0.4); }
     p.dynamic = true;
-    this.makeMesh(p);
+    p.kinematic = false;
+    if (!p.mesh) this.makeMesh(p);
     this.dynamic.add(p);
     p.prevVel.set(0, 0, 0);
   }
@@ -250,7 +272,7 @@ export class World {
   activate(p) {
     if (!p || p.dead) return;
     const B = p.building;
-    if (B && !B.active) { B.active = true; for (const q of B.pieces) this.makeDynamic(q); }
+    if (B && !B.active) { B.active = true; for (const q of B.pieces) this.makeDynamic(q); B.onActivate?.(); }
     else this.makeDynamic(p);
   }
 
@@ -408,6 +430,7 @@ export class World {
     for (const p of this.pieces) {
       if (!p.dynamic) continue;
       if (!p.home) { this.removePiece(p, true); continue; }
+      if (p.settled) this.unsettle(p);
       const from = { p: this.pos(p), q: this.quat(p) };
       p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
       p.floatUntil = 0;
@@ -476,7 +499,15 @@ export class World {
         if (p.kind === 'cloud') { b.setLinearDamping(0.25); b.setAngularDamping(0.4); }
         else { b.setGravityScale(1, true); b.setLinearDamping(0.05); b.setAngularDamping(0.15); }
       }
-      if (b.isSleeping()) continue;
+      if (b.isSleeping()) {
+        if (!p.settled && p.kind !== 'cloud' && !(p.floatUntil > now)) {
+          if (!p.sleepAt) p.sleepAt = now;
+          else if (now - p.sleepAt > 0.6) this.settle(p);
+        }
+        continue;
+      }
+      p.sleepAt = 0;
+      if (p.settled) this.unsettle(p);
       const t = b.translation(), r = b.rotation();
       if (p.mesh) { p.mesh.position.set(t.x, t.y, t.z); p.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
       if (t.y < -25) { (removeList ||= []).push(p); continue; }
@@ -510,6 +541,8 @@ export class World {
   stats() {
     let st = 0;
     for (const c of this.chunks.values()) if (c.mesh) st++;
-    return { pieces: this.pieces.size, dynamic: this.dynamic.size, chunks: st };
+    let settled = 0;
+    for (const p of this.dynamic) if (p.settled) settled++;
+    return { pieces: this.pieces.size, dynamic: this.dynamic.size, settled, chunks: st };
   }
 }
