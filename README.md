@@ -29,7 +29,9 @@ Abra o endereço que o Vite mostrar. `npm run build` gera a versão estática em
 
 O mapa é uma esfera: a cidade fica no "polo norte" e dá para dar a volta ao mundo andando (colinas, florestas, ruínas e um círculo de pedras no lado oposto). A gravidade aponta para o centro e o lado longe do Sol é noite (papel preto, linhas brancas, estrelas).
 
-Voe alto para sair de órbita: o céu vira espaço, o planeta aparece inteiro e os outros planetas — cada um de uma cor, com cristais e rochas, alguns com anéis — ficam ao alcance. Chegando perto, a gravidade deles assume: dá para pousar e andar. E dá para cortar planetas: um planeta fatiado perde a gravidade e as metades vagam.
+Voe alto para sair de órbita: o céu vira espaço, o planeta aparece inteiro e os outros planetas ficam ao alcance. Cada um tem sua cor e uma cidade num estilo próprio — adobe com domos, cidade-templo com pirâmide e obeliscos, bosque de cogumelos gigantes, vila de palafitas com faróis, cidade de cristal com ilhas flutuantes ou vila de pagodes (`src/alienarch.js`). Chegando perto, a gravidade deles assume: dá para pousar, andar e destruir a cidade como a de casa.
+
+Um planeta inteiro só se corta **em órbita** (fora do chão, bem acima da superfície e perto dele): de lá o Corte ou a Perfuração o atravessam, ele perde a gravidade e as metades — com a cidade — vagam pelo espaço. Do chão, ou com lança, raio e explosões, só as construções quebram.
 
 ## Céu
 

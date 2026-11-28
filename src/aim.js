@@ -239,7 +239,7 @@ export class Aim {
       : this.spell === 'scale' ? `${SCALE_STEPS[this.scaleIdx] > 1 ? 'aumentar' : 'encolher'} ×${SCALE_STEPS[this.scaleIdx]}${this.preview?.self ? ' · você' : ''}`
       : ADJUST_SIZE.has(this.spell) ? `tamanho ${Math.round(this.size * 100)}` : '';
     g.sky.material.uniforms.uSunTarget.value = this.preview?.sun ? this.slow : 0;
-    g.ui.aimHint(SPELLS[this.spell].name, (this.preview?.sun ? '☀ o Sol! · ' : '') + label, this.preview?.pieces.length || 0, this.spell === 'cut' || this.spell === 'slice' || this.spell === 'scale' || ADJUST_SIZE.has(this.spell));
+    g.ui.aimHint(SPELLS[this.spell].name, (this.preview?.sun ? '☀ o Sol! · ' : '') + (this.preview?.planetBlocked ? 'planeta: só em órbita · ' : '') + label, this.preview?.pieces.length || 0, this.spell === 'cut' || this.spell === 'slice' || this.spell === 'scale' || ADJUST_SIZE.has(this.spell));
   }
 
   rebuild() {

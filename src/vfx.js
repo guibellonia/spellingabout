@@ -186,7 +186,7 @@ export class Ribbon {
 
   // points: Vector3[], widths: number[] or number, alphas optional; eye: camera position (in the ribbon's space)
   set(points, widths, eye, alphas = null, uvScale = 1) {
-    const n = Math.min(points.length, this.max);
+    const n = Math.min(points.length, Math.floor(this.max));
     const pos = this.geo.attributes.position.array, uv = this.geo.attributes.aUv2.array, aw = this.geo.attributes.aW.array;
     const t = new THREE.Vector3(), v = new THREE.Vector3(), s = new THREE.Vector3();
     let acc = 0;
@@ -366,6 +366,7 @@ export class VFX {
 
   // glowing trail that follows an object: call trail.push(point) each frame
   trail({ color = [1, 0.5, 0.1], core = [1, 1, 0.8], width = 0.6, len = 24, add = 0.8 } = {}) {
+    len = Math.max(2, Math.round(len)); // a whole number of points (a fractional length read past the end)
     const r = new Ribbon(len, ribbonMat());
     r.mat.uniforms.uColor.value.setRGB(...color); r.mat.uniforms.uCore.value.setRGB(...core);
     r.mat.uniforms.uAdd.value = add;

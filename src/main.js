@@ -560,8 +560,13 @@ class Game {
     this.last = t;
     this.adaptResolution(t);
     const playing = this.state === 'play' && this.city;
-    if (playing) this.update(dt);
-    else this.idle(dt);
+    try {
+      if (playing) this.update(dt);
+      else this.idle(dt);
+    } catch (err) {
+      // one broken effect must never freeze the whole game: report it once and keep running
+      if (!this.loggedErr) { this.loggedErr = true; console.error('[frame]', err); }
+    }
     this.post.u.uTime.value = t / 1000;
     if (this.city) this.world.cullHorizon(this.camera.position);
     this.post.render(this.scene, this.vfx.scene, this.camera);
@@ -629,7 +634,7 @@ class Game {
       E.inSpace = inSpace;
       if (inSpace && home) { this.ui.toast('Órbita', [0.5, 0.6, 1], 'os outros planetas estão no céu · voe até eles'); this.audio.play('float_drone', { bus: 'ui', volume: 0.5, rate: 0.6 }); }
     }
-    if (!home && body !== E.body) { E.body = body; this.ui.toast(`Planeta ${body.name}`, null, 'gravidade própria · F para pousar e andar'); this.audio.play('conjure', { bus: 'ui', volume: 0.5, rate: 0.7 }); }
+    if (!home && body !== E.body) { E.body = body; this.ui.toast(`Planeta ${body.name}`, null, `${body.style || ''} · F para pousar e andar`); this.audio.play('conjure', { bus: 'ui', volume: 0.5, rate: 0.7 }); }
     if (home) E.body = null;
     // fog thins out with the air; the view reaches other planets
     const U = shared.uniforms;

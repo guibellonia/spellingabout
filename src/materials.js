@@ -260,13 +260,19 @@ const FRAG_MAIN = /* glsl */`
     col = mix(col, uCutColor, clamp(g, 0.0, 1.0) * 0.7);
   }
   if (m == 11) col = mix(col, uRuneColor, glow * (0.65 + 0.35 * sin(uTime * 3.0 + vSeed * 6.0)));
-  if (m == 16 || m == 17) {
-    // the planet's hue lives in its seed
+  if (m == 16 || m == 17 || vSeed > 2.5) {
+    // the planet's hue lives in its seed (seeds of other worlds' pieces are 3 + hue)
     float hue = fract(vSeed);
     vec3 pc = clamp(abs(fract(hue + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
-    pc = mix(vec3(1.0), pc, 0.5);
-    col = mix(col, col * pc * 1.25, 0.92);
-    if (m == 17) col += pc * glow * 0.25 * (0.7 + 0.3 * sin(uTime * 2.0 + P.y));
+    if (m == 16 || m == 17) {
+      pc = mix(vec3(1.0), pc, 0.5);
+      col = mix(col, col * pc * 1.25, 0.92);
+      if (m == 17) col += pc * glow * 0.25 * (0.7 + 0.3 * sin(uTime * 2.0 + P.y));
+    } else {
+      // the towns: their own materials, washed lightly in the world's colour
+      pc = mix(vec3(1.0), pc, 0.3);
+      col = mix(col, col * pc * 1.08, 0.85);
+    }
   }
   if (m == 12) col = mix(col, uSkinGlow, glow);
 

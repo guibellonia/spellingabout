@@ -169,6 +169,7 @@ export class Spells {
         out.pieces = this.cutTargets(pl, 220);
         out.plane = { n: pl.n, d: pl.d };
         out.sun = this.cutsSun(pl);
+        out.planetBlocked = !!this.blockedPlanet;
         break;
       }
       case 'fireball': {
@@ -305,13 +306,29 @@ export class Spells {
     return { A, B, dA, dB, eye, n, d: n.dot(eye), e1, e2, lo: Math.min(0, thB) - ext, hi: Math.max(0, thB) + ext };
   }
 
+  // planets (their hulls) can only be cut from orbit: off the ground, high above the body you're
+  // circling, and close enough to the target world
+  planetCuttable(p) {
+    const g = this.g, pos = g.player.pos;
+    const b = g.planets?.bodyOf(p.building);
+    if (!b) return true;
+    if (pos.distanceTo(b.c) > b.r * 9) return false;
+    if (g.player.grounded && !g.player.fly) return false;
+    const { body } = PLANET.attractor(pos);
+    const R = body === PLANET ? PLANET.R : body.r;
+    const alt = body === PLANET ? PLANET.homeAltitude(pos) : pos.distanceTo(body.c) - body.r;
+    return alt > Math.max(60, R * 0.6);
+  }
+
   cutTargets(pl, limit = 260) {
     const w = this.g.world, out = [], tmp = V();
+    this.blockedPlanet = null;
     for (const p of w.pieces) {
       w.pos(p, tmp).sub(pl.eye);
       const dist = tmp.length();
-      // whole planets can be cut from far away; everything else within the drawn range
-      if ((dist > 950 && p.kind !== 'planet') || dist > 40000 || dist < 0.3) continue;
+      const hull = w.isPlanetHull(p);
+      // planet hulls can be cut from far away (in orbit); everything else within the drawn range
+      if ((dist > 950 && !hull) || dist > 40000 || dist < 0.3) continue;
       const sd = pl.n.dot(tmp);
       if (Math.abs(sd) > p.radius) continue;
       tmp.addScaledVector(pl.n, -sd);
@@ -319,6 +336,7 @@ export class Spells {
       const th = Math.atan2(tmp.dot(pl.e2), tmp.dot(pl.e1));
       const m = Math.asin(Math.min(1, p.radius / Math.max(ql, 0.01)));
       if (th + m < pl.lo || th - m > pl.hi) continue;
+      if (hull && !this.planetCuttable(p)) { this.blockedPlanet = p; continue; }
       out.push({ p, dist });
     }
     out.sort((a, b) => a.dist - b.dist);
@@ -343,6 +361,7 @@ export class Spells {
     else this.lastCut = { a: A.clone(), b: B.clone() };
     const pl = this.cutPlan(A, B);
     const { dA, dB, eye, n, d } = pl;
+    w.allowPlanets = true;
     if (this.cutsSun(pl)) this.after(0.2, () => g.explodeSun());
     const birth = w.time;
     const pal = this.pal('cut');
@@ -403,6 +422,12 @@ export class Spells {
       this.after(floatDur + 0.6, () => { if (big) au.play('collapse', { pos: centroid, volume: Math.min(1, 0.4 + cnt / 40), ref: 30 }); });
     }
     g.ui.toastCount?.(sliced);
+    w.allowPlanets = false;
+    if (this.blockedPlanet && !this.planetHint) {
+      this.planetHint = true;
+      this.after(0.6, () => { this.planetHint = false; });
+      g.ui.toast('Planetas só se cortam em órbita', [0.5, 0.6, 1], 'voe até perto dele e fique acima da superfície');
+    }
   }
 
   // ------------------------------------------------------------ TALHO (small cut)
@@ -464,8 +489,10 @@ export class Spells {
     for (const p of w.pieces) {
       const v = w.pos(p).sub(eye);
       const t = v.dot(dir);
-      if (t < 0.6 - p.radius || (t > range + p.radius && p.kind !== 'planet') || t > 40000) continue;
+      const hull = w.isPlanetHull(p);
+      if (t < 0.6 - p.radius || (t > range + p.radius && !hull) || t > 40000) continue;
       if (v.addScaledVector(dir, -t).length() > r + p.radius) continue;
+      if (hull && !this.planetCuttable(p)) continue;
       list.push({ p, t });
     }
     list.sort((a, b) => a.t - b.t);
@@ -478,6 +505,7 @@ export class Spells {
     const dir = ctx.dir.clone().normalize();
     const plan = this.piercePlan(dir, ctx.size ?? 0.3);
     const birth = w.time;
+    w.allowPlanets = true;
     let bored = 0, far = 0;
     for (const { p, t } of plan.list) {
       const res = w.carve(p, plan.eye, dir, plan.r, 8, birth);
@@ -510,6 +538,7 @@ export class Spells {
     g.audio.play('pierce', { volume: 1, verb: 0.5 });
     if (bored) g.audio.play('cut_tear', { pos: end, volume: 0.8, rate: 0.8, delay: 0.3, ref: 30 });
     if (bored) g.ui.toast(SPELLS.pierce.name, pal.main, `${bored} ${bored === 1 ? 'peça perfurada' : 'peças perfuradas'}`);
+    w.allowPlanets = false;
   }
 
   // ------------------------------------------------------------ VELOCIDADE DIVINA
@@ -706,7 +735,7 @@ export class Spells {
     if (k > 1.5) { g.fx.shake(0.15 * k); g.fx.fov(-3 * k); }
     this.spawnProjectile({
       kind: 'ice', pos: from, vel: dir.clone().multiplyScalar(95), life: 3, pierce: Math.round(2 + k * 4), pal, dir,
-      trail: g.vfx.trail({ color: pal.main, core: pal.core, width: 0.35 * k, len: 16 * Math.sqrt(k), add: pal.add }),
+      trail: g.vfx.trail({ color: pal.main, core: pal.core, width: 0.35 * k, len: Math.round(16 * Math.sqrt(k)), add: pal.add }),
       onPierce: (hit, pr) => {
         const w = g.world;
         if (hit.piece) {

@@ -431,8 +431,13 @@ export class World {
   }
 
   // Slice a piece by the world plane n·x = d. Returns [front, back] (either may be null) or null.
+  // a whole planet (its hull) only breaks under a cut or a tunnel made from orbit: the spell sets
+  // allowPlanets for the duration of the cast; everything else bounces off it
+  isPlanetHull(p) { return p.building?.kind === 'planet'; }
+
   slice(p, n, d, birth) {
     if (p.dead) return null;
+    if (this.isPlanetHull(p) && !this.allowPlanets) return null;
     const t = p.body.translation(), r = p.body.rotation();
     const qi = _q.set(r.x, r.y, r.z, r.w).invert();
     const nl = _v.copy(n).applyQuaternion(qi);
@@ -448,6 +453,7 @@ export class World {
 
   fracture(p, focusWorld, count, birth) {
     if (p.dead) return [];
+    if (this.isPlanetHull(p)) return [p]; // worlds don't shatter from a lance or a blast
     const t = p.body.translation(), r = p.body.rotation();
     const qi = _q.set(r.x, r.y, r.z, r.w).invert();
     const fl = focusWorld ? _v.copy(focusWorld).sub(_v2.set(t.x, t.y, t.z)).applyQuaternion(qi) : null;
@@ -472,6 +478,7 @@ export class World {
   // the core is removed. Returns { kids, core } or null when the tunnel misses it.
   carve(p, origin, dir, r, sides, birth) {
     if (p.dead) return null;
+    if (this.isPlanetHull(p) && !this.allowPlanets) return null;
     if (p.kinematic) this.activate(p, true);
     const t = p.body.translation(), rr = p.body.rotation();
     const q = new THREE.Quaternion(rr.x, rr.y, rr.z, rr.w), qi = q.clone().invert();
